@@ -54,6 +54,8 @@
         .status-pending { background: #fef3c7; color: #92400e; }
         .status-processing { background: #dbeafe; color: #1e40af; }
         .status-failed { background: #fee2e2; color: #991b1b; }
+        .status-text_pending { background: #f3e8ff; color: #6b21a8; }
+        .status-text_processing { background: #e0e7ff; color: #3730a3; }
 
         .upload-zone {
             border: 2px dashed #d1d5db; border-radius: 12px; padding: 40px; text-align: center;
@@ -84,8 +86,11 @@
         <a href="{% url 'country_list' %}" class="nav-link {% if 'country' in request.resolver_match.url_name %}active{% endif %}">
             <i class="bi bi-building"></i> <span>店铺管理</span>
         </a>
-        <a href="{% url 'template_list' %}" class="nav-link {% if 'template' in request.resolver_match.url_name %}active{% endif %}">
+        <a href="{% url 'template_list' %}" class="nav-link {% if 'template' in request.resolver_match.url_name or 'tiktok_profile' in request.resolver_match.url_name %}active{% endif %}">
             <i class="bi bi-grid"></i> <span>T恤模板</span>
+        </a>
+        <a href="{% url 'tiktok_profile_list' %}" class="nav-link px-4 {% if 'tiktok_profile' in request.resolver_match.url_name %}active{% endif %}" style="font-size:13px">
+            <i class="bi bi-file-earmark-spreadsheet"></i> <span>TikTok 上架配置</span>
         </a>
         <a href="{% url 'preset_list' %}" class="nav-link {% if 'preset' in request.resolver_match.url_name %}active{% endif %}">
             <i class="bi bi-file-text"></i> <span>提示词预设</span>

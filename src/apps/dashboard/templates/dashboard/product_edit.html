@@ -13,6 +13,37 @@
 <div class="row g-4">
     <div class="col-lg-8">
         <form method="post">{% csrf_token %}
+            {% if product.generation_mode == 'pod' and product.print_design %}
+            <div class="card border-0 shadow-sm mb-3" style="border-radius:12px;">
+                <div class="card-body p-4">
+                    <h6 class="mb-3">🎨 印花设计</h6>
+                    <div class="row">
+                        {% if product.print_design.raw_image %}
+                        <div class="col-md-6">
+                            <div class="card" style="border-radius:10px;">
+                                <div class="card-header small">原始印花 (raw)</div>
+                                <div class="card-body p-2 text-center">
+                                    <img src="{{ product.print_design.raw_image.url }}" style="max-width:100%;max-height:200px;border-radius:8px;">
+                                </div>
+                            </div>
+                        </div>
+                        {% endif %}
+                        {% if product.print_design.display_transparent_image_url %}
+                        <div class="col-md-6">
+                            <div class="card" style="border-radius:10px;">
+                                <div class="card-header small">透明印花 (transparent)</div>
+                                <div class="card-body p-2 text-center">
+                                    <img src="{{ product.print_design.display_transparent_image_url }}" style="max-width:100%;max-height:200px;border-radius:8px;">
+                                    <a href="{{ product.print_design.display_transparent_image_url }}" target="_blank" class="btn btn-sm btn-outline-primary mt-1">打开透明印花图</a>
+                                </div>
+                            </div>
+                        </div>
+                        {% endif %}
+                    </div>
+                </div>
+            </div>
+            {% endif %}
+
             <div class="card border-0 shadow-sm mb-3" style="border-radius:12px;">
                 <div class="card-body p-4">
                     <h6 class="mb-3">👕 SKU 效果图</h6>
@@ -24,8 +55,8 @@
                                     <strong>SKU #{{ sku.id }}</strong> — {% if sku.template %}{{ sku.template.name }} ({{ sku.template.get_color_display }}){% else %}V7 Preset{% endif %}
                                 </div>
                                 <div class="card-body p-2 text-center">
-                                    {% if sku.mockup_image %}
-                                    <img src="{{ sku.mockup_image.url }}" style="max-width:100%;max-height:250px;border-radius:8px;">
+                                    {% if sku.display_image_url %}
+                                    <img src="{{ sku.display_image_url }}" style="max-width:100%;max-height:250px;border-radius:8px;">
                                     {% else %}
                                     <div style="height:150px;display:flex;align-items:center;justify-content:center;color:#ccc;"><i class="bi bi-image" style="font-size:48px;"></i></div>
                                     {% endif %}

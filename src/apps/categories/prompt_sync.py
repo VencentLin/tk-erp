@@ -32,6 +32,81 @@ def _parse_md_prompt(content: str) -> tuple:
     return positive, negative
 
 
+def _parse_front_matter(content: str) -> tuple[dict, str]:
+    """Parse a small YAML-like front matter block without adding a dependency."""
+    if not content.startswith('---'):
+        return {}, content
+
+    lines = content.splitlines()
+    if not lines or lines[0].strip() != '---':
+        return {}, content
+
+    end_index = None
+    for idx, line in enumerate(lines[1:], start=1):
+        if line.strip() == '---':
+            end_index = idx
+            break
+    if end_index is None:
+        return {}, content
+
+    meta = {}
+    current_list_key = None
+    for raw_line in lines[1:end_index]:
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith('#'):
+            continue
+        if stripped.startswith('- ') and current_list_key:
+            meta.setdefault(current_list_key, []).append(stripped[2:].strip().strip('"\''))
+            continue
+        if ':' in stripped:
+            key, value = stripped.split(':', 1)
+            key = key.strip()
+            value = value.strip()
+            if value:
+                if value.startswith('[') and value.endswith(']'):
+                    meta[key] = [
+                        item.strip().strip('"\'')
+                        for item in value[1:-1].split(',')
+                        if item.strip()
+                    ]
+                else:
+                    meta[key] = value.strip('"\'')
+                current_list_key = None
+            else:
+                meta[key] = []
+                current_list_key = key
+
+    body = '\n'.join(lines[end_index + 1:]).strip()
+    return meta, body
+
+
+def _normalize_print_prompt_metadata(meta: dict) -> tuple[str, list[str]]:
+    text_mode = str(meta.get('text_mode') or 'no_text').strip()
+    if text_mode not in {'no_text', 'text', 'mixed'}:
+        text_mode = 'no_text'
+
+    raw_models = meta.get('compatible_models') or []
+    if isinstance(raw_models, str):
+        compatible_models = [raw_models]
+    elif isinstance(raw_models, list):
+        compatible_models = raw_models
+    else:
+        compatible_models = []
+
+    return text_mode, [
+        str(model).strip()
+        for model in compatible_models
+        if str(model).strip()
+    ]
+
+
+def _path_for_file_field(path: Path) -> str:
+    try:
+        return str(path.relative_to(PROJECT_ROOT))
+    except ValueError:
+        return str(path)
+
+
 def _strip_md_headers(text: str) -> str:
     """去掉 ## 标题行，仅保留正文内容"""
     if not text:
@@ -251,14 +326,19 @@ def sync_print_presets_from_disk(prompts_dir: Path = None) -> dict:
             result['errors'].append(f'Read error {md_file}: {e}')
             continue
 
+        meta, body = _parse_front_matter(content)
+        text_mode, compatible_models = _normalize_print_prompt_metadata(meta)
+
         rel_path = md_file.relative_to(prompts_dir)
         slug = str(rel_path.with_suffix('')).replace('\\', '/').replace('/', '-').replace(' ', '-').lower()
 
         sync_sources[slug] = {
             'path': md_file,
-            'content': content,
+            'content': body,
             'shirt_color': 'other',  # POD 印花不再区分颜色
             'name': md_file.stem.replace('-', ' ').replace('_', ' ').strip(),
+            'text_mode': text_mode,
+            'compatible_models': compatible_models,
         }
 
     # 解析 variation_pool 从 .md
@@ -296,6 +376,8 @@ def sync_print_presets_from_disk(prompts_dir: Path = None) -> dict:
                 existing.shirt_color = info['shirt_color']
                 existing.name = info['name']
                 existing.variation_pool = variation_pool
+                existing.text_mode = info['text_mode']
+                existing.compatible_models = info['compatible_models']
                 try:
                     rel = info['path'].relative_to(PROJECT_ROOT)
                     existing.md_file = str(rel)
@@ -305,12 +387,14 @@ def sync_print_presets_from_disk(prompts_dir: Path = None) -> dict:
                 existing.save()
                 result['updated'] += 1
             else:
-                rel = str(info['path'].relative_to(PROJECT_ROOT))
+                rel = _path_for_file_field(info['path'])
                 PrintDesignPreset.objects.create(
                     name=info['name'], slug=slug,
                     content=positive, negative_prompt=negative,
                     shirt_color=info['shirt_color'],
                     variation_pool=variation_pool,
+                    text_mode=info['text_mode'],
+                    compatible_models=info['compatible_models'],
                     md_file=rel,
                     is_active=True,
                 )

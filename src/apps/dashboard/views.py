@@ -3,6 +3,9 @@ import json, io, threading, sys, os, random, time, re
 from concurrent.futures import ThreadPoolExecutor, as_completed
 os.environ.setdefault('ORT_PROVIDERS', 'CPUExecutionProvider')
 
+_pod_text_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix='pod-text')
+_ACTIVE_LOCAL_JOB_FILES = set()
+
 from pathlib import Path
 from PIL import Image
 from django.shortcuts import render, redirect, get_object_or_404
@@ -10,17 +13,210 @@ from django.contrib.auth.decorators import login_required, user_passes_test
 from django.contrib import messages
 from django.http import HttpResponse
 from django.contrib.auth.models import User
-from django.db.models import Q
+from django.db.models import F, Q
+from django.db import close_old_connections
+from django.core.paginator import Paginator
 from django.conf import settings
 from django.core.files.base import ContentFile
 
-from apps.templates_app.models import TShirtTemplate
+from apps.templates_app.models import TShirtTemplate, TikTokListingProfile
 from apps.products.models import Product, ProductSKU, ImageAsset
+from apps.generation.pod_models import (
+    POD_MODEL_POOL,
+    get_pod_model_by_key,
+    group_jobs_by_pod_model,
+    select_pod_model,
+)
 from apps.core.models import Country, Store
-from apps.categories.models import PrintCategory, PromptPreset, PrintDesignPreset, PrintDesign
+from apps.categories.models import PrintCategory, PromptPreset, PrintDesignPreset, PrintDesign, PODModelBlock
+
+
+def _enabled_pod_model_options():
+    return [
+        model for model in sorted(POD_MODEL_POOL, key=lambda m: (m.get('sort_order', 999), m['key']))
+        if model.get('enabled', True)
+    ]
+
+
+def _get_visible_products(user):
+    """Return queryset of products visible to user.
+    - completed: visible to all users
+    - other statuses: visible only to creator
+    - NULL created_by (legacy): completed = all visible, others = staff-only
+    """
+    qs = Product.objects.all()
+    if user.is_staff:
+        return qs  # Admin sees everything
+    return qs.filter(
+        Q(status='completed') | Q(created_by=user) |
+        Q(status__in=['pending', 'processing', 'text_processing', 'text_pending', 'failed'],
+          created_by__isnull=True)  # won't match due to Q logic — NULL products hidden from regular users
+    ).filter(
+        Q(status='completed') | Q(created_by=user)
+    )
+
+
+def _get_product_visible_queryset(user, account_filter='me'):
+    """Get products filtered by account.
+    account_filter: 'me' (default), 'all' (staff only), or user_id string
+    """
+    if not user.is_staff or account_filter == 'me':
+        return _get_visible_products(user).filter(created_by=user)
+    elif account_filter == 'all':
+        return Product.objects.all()
+    elif account_filter.isdigit():
+        return Product.objects.filter(created_by_id=int(account_filter))
+    return _get_visible_products(user).filter(created_by=user)
+
+
+def _apply_product_filters(products, country_code='', status='', export_status='unexported'):
+    if country_code:
+        products = products.filter(country__code=country_code)
+    if status:
+        products = products.filter(status=status)
+    if export_status == 'exported':
+        products = products.filter(tiktok_export_count__gt=0)
+    elif export_status != 'all':
+        products = products.filter(tiktok_export_count=0)
+    return products
+
+
+def _order_products_for_tiktok_export(products, export_status='unexported'):
+    if export_status == 'exported':
+        return products.order_by('tiktok_export_count', '-created_at', 'id')
+    return products.order_by('-created_at', 'id')
+
+
+def _parse_positive_int(value):
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed > 0 else None
+
+
+PRODUCT_PAGE_SIZE_OPTIONS = [20, 50, 100, 200, 500, 1000]
+
+
+def _get_product_page_size(value):
+    parsed = _parse_positive_int(value)
+    if parsed in PRODUCT_PAGE_SIZE_OPTIONS:
+        return parsed
+    return 50
+
+
+def _get_latest_local_generation_progress():
+    files = []
+    for job_dir in _JOB_PROGRESS_DIRS:
+        if job_dir.exists():
+            files.extend(job_dir.glob('*.json'))
+    if not files:
+        return None
+    latest = max(files, key=lambda path: path.stat().st_mtime)
+    try:
+        data = json.loads(latest.read_text(encoding='utf-8'))
+    except Exception:
+        return None
+    jobs = data.get('jobs') or []
+    if not jobs:
+        return None
+    counts = {'completed': 0, 'failed': 0, 'pending': 0, 'running': 0, 'stopped': 0}
+    for job in jobs:
+        status = job.get('status') or 'pending'
+        if status in {'processing', 'running'}:
+            status = 'running'
+        if status not in counts:
+            status = 'pending'
+        counts[status] += 1
+    total = len(jobs)
+    done = counts['completed'] + counts['failed']
+    raw_active = str(latest.resolve()) in _ACTIVE_LOCAL_JOB_FILES
+    stop_requested = bool(data.get('stop_requested'))
+    active = raw_active and not stop_requested
+    can_resume = counts['pending'] > 0 or counts['running'] > 0 or counts['stopped'] > 0 or counts['failed'] > 0
+    return {
+        **counts,
+        'total': total,
+        'done': done,
+        'percent': int(done * 100 / total) if total else 0,
+        'active': active,
+        'can_resume': can_resume and not active,
+        'stop_requested': stop_requested,
+        'job_type': data.get('job_type') or _infer_job_type_from_path(latest),
+        'filename': latest.name,
+        'updated_at': latest.stat().st_mtime,
+    }
+
+
+def _find_latest_local_generation_job_file():
+    files = []
+    for job_dir in _JOB_PROGRESS_DIRS:
+        if job_dir.exists():
+            files.extend(job_dir.glob('*.json'))
+    if not files:
+        return None
+    return max(files, key=lambda path: path.stat().st_mtime)
+
+
+def _local_generation_job_is_active(path):
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+    except Exception:
+        return False
+    if data.get('stop_requested'):
+        return False
+    for job in data.get('jobs') or []:
+        status = job.get('status') or 'pending'
+        if status in {'pending', 'processing', 'running'}:
+            return True
+    return False
+
+
+def _infer_job_type_from_path(path):
+    if 'pod_jobs' in path.parts or path.name.startswith('pod_'):
+        return 'pod'
+    return 'generation'
+
+
+def _read_generation_job_file(path):
+    return json.loads(path.read_text(encoding='utf-8'))
+
+
+def _write_generation_job_file(path, data):
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
+
+
+def _set_local_generation_stop_requested(path, requested=True):
+    data = _read_generation_job_file(path)
+    data['stop_requested'] = requested
+    if requested:
+        for job in data.get('jobs') or []:
+            if (job.get('status') or 'pending') in {'pending', 'running', 'processing'}:
+                job['status'] = 'stopped'
+    _write_generation_job_file(path, data)
+
+
+def _local_generation_stop_requested(path):
+    if not path:
+        return False
+    try:
+        return bool(_read_generation_job_file(Path(path)).get('stop_requested'))
+    except Exception:
+        return False
+
+
+def _unfinished_generation_jobs(data):
+    return [
+        job for job in data.get('jobs') or []
+        if (job.get('status') or 'pending') != 'completed'
+    ]
 
 staff_required = user_passes_test(lambda u: u.is_staff, login_url='/admin/login/')
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent.parent
+_JOB_PROGRESS_DIRS = [
+    PROJECT_ROOT / 'src' / 'reports' / 'pod_jobs',
+    PROJECT_ROOT / 'src' / 'reports' / 'generation_jobs',
+]
 CATEGORY_MD_DIR = Path(__file__).resolve().parent.parent / 'categories' / 'prompts'
 TEMPLATE_DIR = PROJECT_ROOT / 'data' / 'prompts' / 'base'
 
@@ -96,12 +292,13 @@ def settings_page(request):
 # ============================================================
 @staff_required
 def index(request):
+    visible = _get_visible_products(request.user)
     ctx = {
         'category_count': PrintCategory.objects.filter(is_active=True).count(),
         'template_count': TShirtTemplate.objects.filter(is_active=True).count(),
-        'product_count': Product.objects.count(),
-        'completed_count': Product.objects.filter(status='completed').count(),
-        'recent_products': Product.objects.prefetch_related('skus').select_related('category', 'country', 'prompt_preset').order_by('-created_at')[:8],
+        'product_count': visible.count(),
+        'completed_count': visible.filter(status='completed').count(),
+        'recent_products': visible.prefetch_related('skus').select_related('category', 'country', 'prompt_preset').order_by('-created_at')[:8],
         'countries': Country.objects.all(),
     }
     return render(request, 'dashboard/index.html', ctx)
@@ -178,7 +375,9 @@ def user_delete(request, uid):
 @staff_required
 def template_list(request):
     return render(request, 'dashboard/template_list.html', {
-        'templates': TShirtTemplate.objects.filter(is_active=True).order_by('-created_at')
+        'templates': TShirtTemplate.objects.filter(is_active=True)
+            .prefetch_related('tiktok_profile_bindings__profile__country')
+            .order_by('-created_at')
     })
 
 @staff_required
@@ -198,6 +397,17 @@ def template_upload(request):
                 is_pod_template=is_pod,
                 template_view='front',
             )
+            # Upload to EasyImage
+            if easyimage_configured():
+                try:
+                    data = image.read()
+                    image.seek(0)
+                    result = upload_image_bytes(data, image.name, image.content_type or 'image/jpeg')
+                    tpl.image_url = result.url
+                    tpl.image_delete_url = result.delete_url
+                    tpl.save(update_fields=['image_url', 'image_delete_url'])
+                except Exception as e:
+                    print(f'EasyImage upload template failed: {e}')
             if tpl.is_pod_template:
                 messages.success(request, 'POD 模板上传成功，请框选胸口印花区域')
                 return redirect('template_edit', tid=tpl.id)
@@ -230,9 +440,63 @@ def template_edit(request, tid):
             if t.is_pod_template:
                 messages.warning(request, '图片已更换，请重新框选胸口印花区域')
         t.is_active = request.POST.get('is_active') == 'on'
+        # TikTok listing profile (legacy, kept for backward compat)
+        pid = request.POST.get('tiktok_listing_profile')
+        if pid:
+            try:
+                t.tiktok_listing_profile = TikTokListingProfile.objects.get(id=int(pid))
+            except (ValueError, TikTokListingProfile.DoesNotExist):
+                t.tiktok_listing_profile = None
+        else:
+            t.tiktok_listing_profile = None
         t.save()
+        # TikTok country-profile bindings
+        from apps.templates_app.models import TShirtTemplateTikTokProfile as Binding
+        from apps.core.models import Country
+        for country in Country.objects.all():
+            binding_key = f'tiktok_binding_{country.id}'
+            profile_id = request.POST.get(binding_key, '')
+            if profile_id and profile_id.isdigit():
+                profile = TikTokListingProfile.objects.filter(id=int(profile_id)).first()
+                if profile:
+                    Binding.objects.update_or_create(
+                        template=t, country=country,
+                        defaults={'profile': profile},
+                    )
+                else:
+                    Binding.objects.filter(template=t, country=country).delete()
+            else:
+                Binding.objects.filter(template=t, country=country).delete()
+        # Upload replaced image to EasyImage
+        if request.FILES.get('image') and easyimage_configured():
+            try:
+                img = request.FILES['image']
+                data = img.read()
+                img.seek(0)
+                result = upload_image_bytes(data, img.name, img.content_type or 'image/jpeg')
+                t.image_url = result.url
+                t.image_delete_url = result.delete_url
+                t.save(update_fields=['image_url', 'image_delete_url'])
+            except Exception as e:
+                print(f'EasyImage upload template edit failed: {e}')
         return redirect('template_list')
-    return render(request, 'dashboard/template_edit.html', {'template': t})
+    profiles = TikTokListingProfile.objects.filter(is_active=True).order_by('name')
+    from apps.templates_app.models import TShirtTemplateTikTokProfile as Binding
+    from apps.core.models import Country
+    bindings = {b.country_id: b for b in Binding.objects.filter(template=t).select_related('profile')}
+    countries = Country.objects.all().order_by('code')
+    profile_by_country = {}
+    for country in countries:
+        profile_by_country[country.id] = TikTokListingProfile.objects.filter(
+            is_active=True,
+        ).filter(
+            Q(country=country) | Q(country__isnull=True)
+        ).order_by('name')
+    return render(request, 'dashboard/template_edit.html', {
+        'template': t, 'listing_profiles': profiles,
+        'bindings': bindings, 'countries': countries,
+        'profile_by_country': profile_by_country,
+    })
 
 @staff_required
 def template_delete(request, tid):
@@ -644,6 +908,7 @@ def category_batch_regenerate(request):
 # Prompt Preset Management — 直接上传 .md 提示词
 # ============================================================
 _PROMPT_MD_DIR = PROJECT_ROOT / 'data' / 'prompts'
+_PRINT_PROMPT_MD_DIR = PROJECT_ROOT / 'data' / 'print_prompts'
 
 
 def _parse_md_prompt(content: str) -> tuple:
@@ -879,7 +1144,17 @@ def preset_upload(request):
             if not f.name.endswith('.md'):
                 continue
             content = f.read().decode('utf-8', errors='replace')
-            positive, negative = _parse_md_prompt(content)
+            if preset_type == 'print':
+                from apps.categories.prompt_sync import _normalize_print_prompt_metadata, _parse_front_matter
+                meta, prompt_body = _parse_front_matter(content)
+                positive, negative = _parse_md_prompt(prompt_body)
+                text_mode, compatible_models = _normalize_print_prompt_metadata(meta)
+                text_mode = request.POST.get('text_mode') or text_mode
+                compatible_models = request.POST.getlist('compatible_models') or compatible_models
+            else:
+                positive, negative = _parse_md_prompt(content)
+                text_mode = 'no_text'
+                compatible_models = []
             if preset_type == 'product':
                 positive = _normalize_preset_prompt(positive)  # V7: 替换遗留占位符
                 positive, _warnings = _normalize_risky_keywords(positive)  # V7.1: 标准化高风险词
@@ -893,31 +1168,41 @@ def preset_upload(request):
             if preset_type == 'print':
                 model_class = PrintDesignPreset
                 slug_check = lambda s: PrintDesignPreset.objects.filter(slug=s).exists()
+                target_dir = _PRINT_PROMPT_MD_DIR
             else:
                 model_class = PromptPreset
                 slug_check = lambda s: PromptPreset.objects.filter(slug=s).exists()
+                target_dir = _PROMPT_MD_DIR
 
             while slug_check(slug):
                 slug = f'{base_slug}-{counter}'
                 counter += 1
 
-            _PROMPT_MD_DIR.mkdir(parents=True, exist_ok=True)
-            filepath = _PROMPT_MD_DIR / f'{slug}.md'
+            target_dir.mkdir(parents=True, exist_ok=True)
+            filepath = target_dir / f'{slug}.md'
             filepath.write_text(content, encoding='utf-8')
 
-            model_class.objects.create(
+            create_kwargs = dict(
                 name=name, slug=slug,
                 content=positive, negative_prompt=negative,
                 md_file=str(filepath.relative_to(PROJECT_ROOT)),
                 shirt_color=shirt_color,
             )
+            if preset_type == 'print':
+                create_kwargs.update(
+                    text_mode=text_mode,
+                    compatible_models=compatible_models,
+                )
+            model_class.objects.create(**create_kwargs)
             created += 1
 
         type_label = '印花' if preset_type == 'print' else '产品图'
         messages.success(request, f'已导入 {created} 个{type_label}提示词预设')
         return redirect(f'/presets/?type={preset_type}')
 
-    return render(request, 'dashboard/preset_upload.html', {})
+    return render(request, 'dashboard/preset_upload.html', {
+        'pod_model_options': _enabled_pod_model_options(),
+    })
 
 
 def _resolve_preset_type(pid, ptype=None):
@@ -996,11 +1281,20 @@ def preset_edit(request, pid):
             content, _warnings = _normalize_risky_keywords(content)
         preset.content = content
         preset.negative_prompt = request.POST.get('negative_prompt', preset.negative_prompt)
+        if ptype == 'print':
+            text_mode = request.POST.get('text_mode', preset.text_mode)
+            if text_mode in {'no_text', 'text', 'mixed'}:
+                preset.text_mode = text_mode
+            preset.compatible_models = request.POST.getlist('compatible_models')
         preset.is_active = request.POST.get('is_active') == 'on'
         preset.save()
         messages.success(request, '已更新')
         return redirect(f'/presets/?type={ptype}')
-    return render(request, 'dashboard/preset_edit.html', {'preset': preset, 'preset_type': ptype})
+    return render(request, 'dashboard/preset_edit.html', {
+        'preset': preset,
+        'preset_type': ptype,
+        'pod_model_options': _enabled_pod_model_options(),
+    })
 
 
 def _analyze_image_collection(files) -> list:
@@ -1143,17 +1437,123 @@ def _update_category_md(category):
 def product_list(request):
     country_code = request.GET.get('country', '')
     status = request.GET.get('status', '')
-    products = Product.objects.prefetch_related('skus__template').select_related('country', 'category', 'prompt_preset').order_by('-created_at')
-    if country_code: products = products.filter(country__code=country_code)
-    if status: products = products.filter(status=status)
-    # Auto-refresh when there are active products
-    has_active = products.filter(status__in=['pending', 'processing', 'text_pending']).exists()
+    account = request.GET.get('account', 'me')
+    export_status = request.GET.get('export_status', 'unexported')
+
+    # User-isolated visibility
+    products = _get_product_visible_queryset(request.user, account)
+    products = _apply_product_filters(products, country_code, status, export_status)
+    products = products.prefetch_related('skus__template').select_related(
+        'country', 'category', 'prompt_preset', 'created_by',
+        'print_design', 'print_design__preset',
+    )
+    products = _order_products_for_tiktok_export(products, export_status)
+    # Auto-refresh when there are active products (only user's own)
+    has_active = products.filter(status__in=['pending', 'processing', 'text_processing']).exists()
+    page_size = _get_product_page_size(request.GET.get('page_size'))
+    paginator = Paginator(products, page_size)
+    page_obj = paginator.get_page(request.GET.get('page'))
+    page_products = page_obj.object_list
+    blocked_text_pod_model_keys = set(PODModelBlock.objects.filter(
+        applies_to='text',
+    ).values_list('model_key', flat=True))
+    local_generation_progress = _get_latest_local_generation_progress()
+    has_active = has_active or bool(local_generation_progress and local_generation_progress.get('active'))
+
+    # Account filter options (staff only)
+    can_filter_accounts = request.user.is_staff
+    account_users = []
+    if can_filter_accounts:
+        from django.contrib.auth.models import User
+        account_users = list(User.objects.filter(is_active=True).values('id', 'username'))
+
     return render(request, 'dashboard/product_list.html', {
-        'products': products, 'countries': Country.objects.all(),
+        'products': page_products, 'countries': Country.objects.all(),
         'statuses': Product.STATUS_CHOICES,
         'selected_country': country_code, 'selected_status': status,
+        'selected_account': account,
+        'selected_export_status': export_status,
+        'selected_page_size': page_size,
+        'page_size_options': PRODUCT_PAGE_SIZE_OPTIONS,
+        'page_obj': page_obj,
+        'paginator': paginator,
+        'can_filter_accounts': can_filter_accounts,
+        'account_users': account_users,
+        'blocked_text_pod_model_keys': blocked_text_pod_model_keys,
+        'local_generation_progress': local_generation_progress,
         'has_active_products': has_active,
     })
+
+
+@staff_required
+def product_clear_local_progress(request):
+    if request.method != 'POST':
+        return redirect('product_list')
+
+    job_file = _find_latest_local_generation_job_file()
+    if not job_file:
+        messages.info(request, '没有可关闭的本地生成任务进度')
+        return redirect('product_list')
+
+    if _local_generation_job_is_active(job_file):
+        messages.warning(request, '本地生成任务仍在运行或排队，暂时不能关闭进度')
+        return redirect('product_list')
+
+    dismissed_dir = job_file.parent / 'dismissed'
+    dismissed_dir.mkdir(parents=True, exist_ok=True)
+    target = dismissed_dir / job_file.name
+    if target.exists():
+        target = dismissed_dir / f'{job_file.stem}_{int(time.time())}{job_file.suffix}'
+    job_file.rename(target)
+    messages.success(request, '已关闭本地生成任务进度')
+    return redirect('product_list')
+
+
+@staff_required
+def product_stop_local_progress(request):
+    if request.method != 'POST':
+        return redirect('product_list')
+
+    job_file = _find_latest_local_generation_job_file()
+    if not job_file:
+        messages.info(request, '没有可停止的本地生成任务')
+        return redirect('product_list')
+
+    _set_local_generation_stop_requested(job_file, True)
+    messages.success(request, '已请求停止本地生成任务，当前正在生成的图片完成后会停止后续任务')
+    return redirect('product_list')
+
+
+@staff_required
+def product_resume_local_progress(request):
+    if request.method != 'POST':
+        return redirect('product_list')
+
+    job_file = _find_latest_local_generation_job_file()
+    if not job_file:
+        messages.info(request, '没有可继续的本地生成任务')
+        return redirect('product_list')
+
+    data = _read_generation_job_file(job_file)
+    jobs = _unfinished_generation_jobs(data)
+    if not jobs:
+        messages.info(request, '没有未完成的本地生成任务')
+        return redirect('product_list')
+
+    data['stop_requested'] = False
+    for job in jobs:
+        if (job.get('status') or 'pending') in {'stopped', 'running', 'processing'}:
+            job['status'] = 'pending'
+    _write_generation_job_file(job_file, data)
+
+    job_type = data.get('job_type') or _infer_job_type_from_path(job_file)
+    if job_type == 'pod':
+        target = _run_deferred_pod_generation_batch
+    else:
+        target = _run_deferred_generation_batch
+    threading.Thread(target=target, args=(jobs, str(job_file)), daemon=True).start()
+    messages.success(request, f'已继续 {len(jobs)} 个本地生成任务')
+    return redirect('product_list')
 
 @staff_required
 def product_create(request):
@@ -1180,12 +1580,12 @@ def product_create(request):
         country = get_object_or_404(Country, code=country_code)
 
         if mode == 'pod':
-            # POD 模式 — 支持大批量（max 1000），分批执行
+            # POD 模式 — 支持大批量（max 3000），分批执行
             template_id = request.POST.get('template')
             preset_mode = request.POST.get('print_preset_mode', 'manual')
             active_print_presets = list(PrintDesignPreset.objects.filter(is_active=True))
-            if count > 1000:
-                count = 1000
+            if count > 3000:
+                count = 3000
 
             if not template_id:
                 messages.error(request, '请选择 POD 模板')
@@ -1197,8 +1597,8 @@ def product_create(request):
                 messages.error(request, '无效的 POD 模板')
                 return redirect(f'{request.path}?mode=pod')
 
-            # Step 1: 创建所有产品（pending），收集任务列表
-            jobs = []
+            # Step 1: 先创建本地生成任务，完成一条后再写入产品库
+            selected_print_preset_ids = []
             if preset_mode == 'random':
                 if not active_print_presets:
                     messages.error(request, '没有可用印花提示词，请先同步或上传')
@@ -1206,12 +1606,8 @@ def product_create(request):
                 rng = random.Random()
                 for i in range(count):
                     pp = rng.choice(active_print_presets)
-                    product = Product.objects.create(
-                        country=country, generation_mode='pod',
-                        template=pod_template,
-                        size_info='XS,S,M,L,XL,XXL,3XL,4XL', status='pending'
-                    )
-                    jobs.append((product.id, pp.id))
+                    selected_print_preset_ids.append(pp.id)
+                count_per_preset = 1
             else:
                 print_preset_ids = request.POST.getlist('print_preset')
                 if not print_preset_ids:
@@ -1222,18 +1618,30 @@ def product_create(request):
                         pp = PrintDesignPreset.objects.get(id=int(ppid), is_active=True)
                     except (ValueError, PrintDesignPreset.DoesNotExist):
                         continue
-                    for i in range(count):
-                        product = Product.objects.create(
-                            country=country, generation_mode='pod',
-                            template=pod_template,
-                            size_info='XS,S,M,L,XL,XXL,3XL,4XL', status='pending'
-                        )
-                        jobs.append((product.id, pp.id))
+                    selected_print_preset_ids.append(pp.id)
+                count_per_preset = count
 
+            provider = ComfyUIProvider()
+            available_models = provider.get_available_pod_models()
+            if not available_models:
+                messages.error(request, '没有可用的 POD 生图模型，请检查 ComfyUI 模型和 LoRA 配置')
+                return redirect(f'{request.path}?mode=pod')
+            if not selected_print_preset_ids:
+                messages.error(request, '没有可用的 POD 印花提示词')
+                return redirect(f'{request.path}?mode=pod')
+            jobs = _build_deferred_pod_jobs(
+                print_preset_ids=selected_print_preset_ids,
+                count=count_per_preset,
+                country_id=country.id,
+                template_id=pod_template.id,
+                user_id=request.user.id if request.user.is_authenticated else None,
+                available_models=available_models,
+            )
             total = len(jobs)
             # Step 2: 启动单个批量 worker 线程
-            threading.Thread(target=_run_pod_generation_batch, args=(jobs,), daemon=True).start()
-            messages.success(request, f'已创建 {total} 个 POD 产品，将分批生成，请到产品库查看进度。')
+            job_file = _save_pod_job_batch(jobs)
+            threading.Thread(target=_run_deferred_pod_generation_batch, args=(jobs, job_file), daemon=True).start()
+            messages.success(request, f'已创建 {total} 个 POD 本地生成任务，完成一条后写入产品库。')
             return redirect('product_list')
         else:
             # Direct 模式（原 V7 逻辑）
@@ -1242,20 +1650,26 @@ def product_create(request):
                 messages.error(request, '请选择至少一个分类')
                 return redirect('product_create')
 
-            total = 0
+            selected_preset_ids = []
             for pid in preset_ids:
                 try:
                     preset = PromptPreset.objects.get(id=int(pid), is_active=True)
                 except (ValueError, PromptPreset.DoesNotExist):
                     continue
-                for i in range(count):
-                    product = Product.objects.create(
-                        country=country, prompt_preset=preset, generation_mode='direct',
-                        size_info='XS,S,M,L,XL,XXL,3XL,4XL', status='processing'
-                    )
-                    threading.Thread(target=_run_preset_generation, args=(product.id,), daemon=True).start()
-                    total += 1
-            messages.success(request, f'创建 {total} 个产品（{len(preset_ids)} 个分类），正在生成...')
+                selected_preset_ids.append(preset.id)
+            if not selected_preset_ids:
+                messages.error(request, '没有可用的产品图提示词')
+                return redirect('product_create')
+            jobs = _build_deferred_direct_jobs(
+                preset_ids=selected_preset_ids,
+                count=count,
+                country_id=country.id,
+                user_id=request.user.id if request.user.is_authenticated else None,
+            )
+            total = len(jobs)
+            job_file = _save_generation_job_batch(jobs, prefix='direct')
+            threading.Thread(target=_run_deferred_generation_batch, args=(jobs, job_file), daemon=True).start()
+            messages.success(request, f'已创建 {total} 个 Direct 本地生成任务，处理到单条时写入产品库。')
             return redirect('product_list')
 
     # V7: 按颜色分组
@@ -1335,16 +1749,77 @@ def product_edit(request, pid):
         return redirect('product_list')
     return render(request, 'dashboard/product_edit.html', {'product': p})
 
+
+@staff_required
+def product_block_pod_text_model(request, pid):
+    if request.method != 'POST':
+        return redirect('product_list')
+    product = get_object_or_404(
+        Product.objects.select_related('print_design', 'print_design__preset'),
+        id=pid,
+    )
+    if product.generation_mode != 'pod' or not product.print_design:
+        messages.error(request, '只能标记 POD 产品使用的生图模型')
+        return redirect('product_list')
+
+    metadata = product.print_design.variation_metadata or {}
+    model_key = metadata.get('pod_model_key') or ''
+    model_name = metadata.get('pod_model_name') or model_key
+    if not model_key:
+        messages.error(request, '这个产品没有记录 POD 模型信息，无法标记')
+        return redirect('product_list')
+
+    block, created = PODModelBlock.objects.update_or_create(
+        model_key=model_key,
+        applies_to='text',
+        defaults={
+            'model_name': model_name,
+            'reason': f'文字错误：来自产品 #{product.id}',
+            'sample_product': product,
+        },
+    )
+    if created:
+        messages.success(request, f'已禁用模型「{model_name}」生成所有带文字 POD 提示词')
+    else:
+        messages.info(request, f'模型「{model_name}」已经在文字生成黑名单中，已更新样本产品')
+    return redirect('product_list')
+
+
+def _delete_product_easyimage_images(product):
+    """Delete EasyImage images associated with a product (SKU + print_design)."""
+    from apps.storage.easyimage import delete_image
+
+    # Delete SKU mockup images
+    for sku in product.skus.all():
+        if sku.mockup_image_delete_url:
+            delete_image(sku.mockup_image_delete_url)
+
+    # Delete transparent print image (only if not referenced by other products)
+    if product.print_design and product.print_design.transparent_image_delete_url:
+        other_refs = product.print_design.products.exclude(id=product.id).exists()
+        if not other_refs:
+            delete_image(product.print_design.transparent_image_delete_url)
+
+
 @staff_required
 def product_delete(request, pid):
-    get_object_or_404(Product, id=pid).delete()
+    product = get_object_or_404(Product, id=pid)
+    _delete_product_easyimage_images(product)
+    product.delete()
     return redirect('product_list')
 
 @staff_required
 def product_batch_delete(request):
     ids = request.GET.getlist('ids')
     ids = [int(i) for i in ids if i.isdigit()]
-    if ids: Product.objects.filter(id__in=ids).delete(); messages.success(request, f'已删除 {len(ids)} 个产品')
+    if ids:
+        visible_ids = set(_get_visible_products(request.user).filter(id__in=ids).values_list('id', flat=True))
+        products = list(Product.objects.filter(id__in=visible_ids))
+        for product in products:
+            _delete_product_easyimage_images(product)
+        deleted_count = len(products)
+        Product.objects.filter(id__in=[p.id for p in products]).delete()
+        messages.success(request, f'已删除 {deleted_count} 个产品')
     return redirect('product_list')
 
 @staff_required
@@ -1352,15 +1827,49 @@ def product_batch_regenerate(request):
     ids = request.GET.getlist('ids')
     ids = [int(i) for i in ids if i.isdigit()]
     if ids:
-        products = Product.objects.filter(id__in=ids)
+        visible_ids = set(_get_visible_products(request.user).filter(id__in=ids).values_list('id', flat=True))
+        products = list(Product.objects.filter(id__in=visible_ids))
         for p in products:
             p.status = 'processing'; p.save()
             if p.prompt_preset:
                 threading.Thread(target=_run_preset_generation, args=(p.id,), daemon=True).start()
             else:
                 threading.Thread(target=_run_generation_v2, args=(p.id, 0), daemon=True).start()
-        messages.success(request, f'已启动 {len(ids)} 个产品的重新生成')
+        messages.success(request, f'已启动 {len(products)} 个产品的重新生成')
     return redirect('product_list')
+
+@staff_required
+def product_backfill_text(request):
+    """补全待生成文本产品的标题和描述（不调用 ComfyUI）"""
+    if request.method != 'POST':
+        return redirect('product_list')
+
+    ids_raw = request.POST.get('ids', '')
+    visible = _get_visible_products(request.user)
+    if ids_raw:
+        ids = [int(x) for x in ids_raw.split(',') if x.isdigit()]
+        product_ids = list(visible.filter(
+            id__in=ids, title='',
+        ).values_list('id', flat=True))
+    else:
+        product_ids = list(visible.filter(
+            status__in=['text_pending', 'text_processing', 'completed'],
+            generation_mode__in=['pod', 'source_image', 'direct'],
+            title='',
+        ).values_list('id', flat=True))
+
+    if not product_ids:
+        messages.info(request, '没有需要补全文本的产品')
+        return redirect('product_list')
+
+    # 立即标记为"文本补全中"
+    Product.objects.filter(id__in=product_ids).update(
+        status='text_processing', error_message='文本补全已加入队列')
+    threading.Thread(target=_run_text_backfill_batch, args=(product_ids,), daemon=True).start()
+    messages.success(request,
+        f'已启动 {len(product_ids)} 个产品文本补全，可在状态筛选中查看进度。')
+    return redirect('product_list')
+
 
 @staff_required
 def product_generate_all(request):
@@ -1388,13 +1897,209 @@ def product_regenerate(request, pid):
 @staff_required
 def product_export(request):
     ids = request.GET.getlist('ids')
-    if not ids: messages.error(request, '请先选择产品'); return redirect('product_list')
-    ids = [int(i) for i in ids if i.isdigit()]
-    from apps.export_app.services import build_export_response
+    fmt = request.GET.get('format', '')
+    export_count = _parse_positive_int(request.GET.get('export_count'))
+    if ids:
+        ids = [int(i) for i in ids if i.isdigit()]
+        visible_ids = set(_get_visible_products(request.user).filter(id__in=ids).values_list('id', flat=True))
+        ids = [i for i in ids if i in visible_ids]
+    elif export_count:
+        country_code = request.GET.get('country', '')
+        status = request.GET.get('status', '')
+        account = request.GET.get('account', 'me')
+        export_status = request.GET.get('export_status', 'unexported')
+        products_for_export = _get_product_visible_queryset(request.user, account)
+        products_for_export = _apply_product_filters(products_for_export, country_code, status, export_status)
+        products_for_export = _order_products_for_tiktok_export(products_for_export, export_status)
+        ids = list(products_for_export.values_list('id', flat=True)[:export_count])
+    else:
+        messages.error(request, '请先选择产品或输入导出数量')
+        return redirect('product_list')
+    if not ids:
+        messages.error(request, '没有符合条件的可导出产品')
+        return redirect('product_list')
     products = Product.objects.filter(id__in=ids).select_related('country')
     countries = set(p.country.code for p in products)
-    fn = f'tkerp_export_{countries.pop()}' if len(countries) == 1 else 'tkerp_export_all'
-    return build_export_response(ids, filename=fn)
+    fn_prefix = f'tiktok_export_{countries.pop()}' if len(countries) == 1 else 'tiktok_export_all'
+    if fmt == 'legacy':
+        from apps.export_app.services import build_export_response
+        return build_export_response(ids, filename=fn_prefix.replace('tiktok_', 'tkerp_'))
+    # Default: TikTok XLSX
+    from apps.export_app.services import build_tiktok_export_response
+    try:
+        response = build_tiktok_export_response(ids, filename=fn_prefix)
+    except ValueError as e:
+        messages.error(request, str(e))
+        return redirect('product_list')
+    Product.objects.filter(id__in=ids).update(tiktok_export_count=F('tiktok_export_count') + 1)
+    return response
+
+# ============================================================
+# TikTok Listing Profile
+# ============================================================
+
+@staff_required
+def tiktok_profile_list(request):
+    profiles = TikTokListingProfile.objects.select_related('country').all().order_by('name')
+    return render(request, 'dashboard/tiktok_profile_list.html', {'profiles': profiles})
+
+
+def _tiktok_profile_form_context(profile, is_create):
+    from apps.core.models import Country
+    from apps.export_app.services import get_tiktok_template_form_options
+    category = profile.category if profile else "Men's Tops/T-shirts"
+    return {
+        'profile': profile,
+        'is_create': is_create,
+        'countries': Country.objects.all().order_by('code'),
+        'tiktok_options': get_tiktok_template_form_options(category),
+    }
+
+
+@staff_required
+def tiktok_profile_create(request):
+    if request.method == 'POST':
+        p = TikTokListingProfile.objects.create(name=request.POST.get('name', 'New Profile'))
+        _save_tiktok_profile_from_post(p, request.POST)
+        messages.success(request, f'TikTok 上架配置 "{p.name}" 已创建')
+        return redirect('tiktok_profile_list')
+    return render(request, 'dashboard/tiktok_profile_form.html', _tiktok_profile_form_context(None, True))
+
+@staff_required
+def tiktok_profile_edit(request, pid):
+    p = get_object_or_404(TikTokListingProfile, id=pid)
+    if request.method == 'POST':
+        p.name = request.POST.get('name', p.name)
+        _save_tiktok_profile_from_post(p, request.POST)
+        messages.success(request, f'TikTok 上架配置 "{p.name}" 已更新')
+        return redirect('tiktok_profile_list')
+    return render(request, 'dashboard/tiktok_profile_form.html', _tiktok_profile_form_context(p, False))
+
+@staff_required
+def tiktok_profile_delete(request, pid):
+    p = get_object_or_404(TikTokListingProfile, id=pid)
+    if request.method == 'POST':
+        binding_count = p.template_bindings.count()
+        p.template_bindings.all().delete()
+        profile_name = p.name
+        p.delete()
+        if binding_count:
+            messages.success(request, f'已删除 "{profile_name}"，并解除 {binding_count} 个模板绑定')
+        else:
+            messages.success(request, f'已删除 "{profile_name}"')
+        return redirect('tiktok_profile_list')
+    return render(request, 'dashboard/tiktok_profile_confirm_delete.html', {'profile': p})
+
+
+@staff_required
+def tiktok_profile_copy(request, pid):
+    """复制一个 TikTok 上架配置，生成唯一名称并跳转到编辑页"""
+    source = get_object_or_404(TikTokListingProfile, id=pid)
+
+    # 生成唯一名称
+    base_name = source.name + ' - Copy'
+    new_name = base_name
+    counter = 2
+    while TikTokListingProfile.objects.filter(name=new_name).exists():
+        new_name = f'{base_name} {counter}'
+        counter += 1
+
+    # 复制所有字段（排除 id、name、created_at、updated_at）
+    copy_fields = [
+        f.name for f in TikTokListingProfile._meta.get_fields()
+        if f.concrete and not f.auto_created
+        and f.name not in ('id', 'name', 'created_at', 'updated_at')
+    ]
+    new_profile = TikTokListingProfile(name=new_name)
+    for fld in copy_fields:
+        setattr(new_profile, fld, getattr(source, fld))
+    new_profile.save()
+
+    messages.success(request, f'已复制 "{new_name}"')
+    return redirect('tiktok_profile_edit', pid=new_profile.id)
+
+
+TIKTOK_STR_FIELDS = [
+    'category', 'brand', 'product_description',
+    'image_2', 'image_3', 'image_4', 'image_5', 'image_6', 'image_7', 'image_8', 'image_9',
+    'primary_variation_name', 'primary_variation_value', 'primary_variation_image',
+    'secondary_variation_name', 'size_values',
+    'delivery', 'seller_sku_prefix', 'size_chart', 'cod', 'shipping_insurance',
+    'materials', 'pattern', 'neckline', 'sleeve_length', 'season', 'style', 'fit',
+    'stretch', 'washing_instructions', 'waist_height',
+]
+
+TIKTOK_INT_FIELDS = {'quantity', 'minimum_order_quantity'}
+
+TIKTOK_DECIMAL_FIELDS = {
+    'retail_price', 'package_weight_g', 'package_length_cm',
+    'package_width_cm', 'package_height_cm',
+}
+
+
+def _clean_optional_int(value):
+    if value in (None, ''):
+        return None
+    try:
+        return int(value)
+    except (ValueError, TypeError):
+        return None
+
+
+def _clean_int(value, default=0):
+    if value in (None, ''):
+        return default
+    try:
+        return int(value)
+    except (ValueError, TypeError):
+        return default
+
+
+def _clean_decimal(value):
+    from decimal import Decimal, InvalidOperation
+    if value in (None, ''):
+        return None
+    try:
+        return Decimal(str(value))
+    except (InvalidOperation, ValueError, TypeError):
+        return None
+
+
+def _save_tiktok_profile_from_post(profile, post):
+    # Country FK field
+    if 'country' in post:
+        cid = post['country']
+        if cid:
+            try:
+                from apps.core.models import Country
+                profile.country = Country.objects.get(id=int(cid))
+            except (ValueError, Country.DoesNotExist):
+                profile.country = None
+        else:
+            profile.country = None
+    # String fields
+    for fld in TIKTOK_STR_FIELDS:
+        if fld in post:
+            setattr(profile, fld, post[fld])
+    # Integer fields
+    for fld in TIKTOK_INT_FIELDS:
+        if fld in post:
+            val = post[fld]
+            if fld == 'minimum_order_quantity':
+                setattr(profile, fld, _clean_optional_int(val))
+            else:
+                setattr(profile, fld, _clean_int(val))
+    # Decimal fields (skip if blank to preserve existing value)
+    for fld in TIKTOK_DECIMAL_FIELDS:
+        if fld in post:
+            val = post[fld]
+            cleaned = _clean_decimal(val)
+            if cleaned is not None:
+                setattr(profile, fld, cleaned)
+            # If blank, leave existing value unchanged
+    # Checkbox: unchecked means absent from POST
+    profile.is_active = post.get('is_active') == 'on'
+    profile.save()
 
 # ============================================================
 # V2 Generation Pipeline
@@ -1558,6 +2263,14 @@ def _run_preset_generation(product_id):
         buf.seek(0)
         sku = ProductSKU.objects.create(product=product)
         sku.mockup_image.save(f'p{product_id}_v{item["idx"]}.jpg', ContentFile(buf.getvalue()), save=True)
+        if easyimage_configured():
+            try:
+                result = upload_image_bytes(buf.getvalue(), f'p{product_id}_v{item["idx"]}.jpg', 'image/jpeg')
+                sku.mockup_image_url = result.url
+                sku.mockup_image_delete_url = result.delete_url
+                sku.save(update_fields=['mockup_image_url', 'mockup_image_delete_url'])
+            except Exception as e:
+                print(f'  EasyImage upload SKU failed: {e}')
 
     # 将最佳图片的 URL 也存到产品（用第一张 SKU）
     print(f'  Best image score: {best["score"]["combined_score"]}, validators: {best["score"]["validator_pass"]}/4')
@@ -1629,6 +2342,14 @@ def _run_generation_v2(product_id, variant_index):
                 img.save(buf, format='JPEG', quality=92)
                 buf.seek(0)
                 sku.mockup_image.save(f'p{product_id}_sku{sku.id}.jpg', ContentFile(buf.getvalue()), save=True)
+                if easyimage_configured():
+                    try:
+                        result = upload_image_bytes(buf.getvalue(), f'p{product_id}_sku{sku.id}.jpg', 'image/jpeg')
+                        sku.mockup_image_url = result.url
+                        sku.mockup_image_delete_url = result.delete_url
+                        sku.save(update_fields=['mockup_image_url', 'mockup_image_delete_url'])
+                    except Exception as e:
+                        print(f'  EasyImage upload SKU failed: {e}')
         except Exception as e:
             print(f'SKU {sku.id} gen failed: {e}')
 
@@ -1707,36 +2428,512 @@ def _build_product_prompt(template, category, background):
         f'{product_only}'
     )
 
+def _run_pod_text_completion(product_id, base_seed=0):
+    """异步补全 POD 产品标题和描述"""
+    if str(PROJECT_ROOT) not in sys.path:
+        sys.path.insert(0, str(PROJECT_ROOT))
+    _refresh_db_connection()
+    ok, err = _generate_text_with_retry(product_id)
+    _refresh_db_connection()
+    if ok:
+        Product.objects.filter(id=product_id).update(status='completed', seed=base_seed, error_message='')
+        print(f'POD text completion done for #{product_id}')
+    else:
+        Product.objects.filter(id=product_id).update(status='text_pending', seed=base_seed, error_message=err)
+        print(f'POD text completion failed for #{product_id}: {err}')
+
+
+def _schedule_pod_text_completion(product_id, base_seed=0):
+    return _pod_text_executor.submit(_run_pod_text_completion, product_id, base_seed)
+
+
+def _ensure_project_root_on_path():
+    root = str(PROJECT_ROOT)
+    if root not in sys.path:
+        sys.path.insert(0, root)
+
+
+def _refresh_db_connection():
+    """Drop stale thread-local DB connections before ORM work in long tasks."""
+    close_old_connections()
+
+
+def _generate_text_with_retry(product_id, retries=3, sleep_seconds=3):
+    """带重试的文案生成，返回 (ok, error_message)"""
+    _ensure_project_root_on_path()
+    last_error = None
+    for attempt in range(1, retries + 1):
+        try:
+            _refresh_db_connection()
+            _generate_text_v2(product_id)
+            _refresh_db_connection()
+            product = Product.objects.only('title').get(id=product_id)
+            if not product.title.strip():
+                raise ValueError('Text generation returned empty title')
+            return True, ''
+        except Exception as e:
+            _refresh_db_connection()
+            last_error = e
+            print(f'Text gen retry {attempt}/{retries} failed for product {product_id}: {e}')
+            if attempt < retries:
+                time.sleep(sleep_seconds * attempt)
+    return False, str(last_error)[:500]
+
+
+def _build_deferred_direct_jobs(preset_ids, count, country_id, user_id):
+    jobs = []
+    job_index = 1
+    for preset_id in preset_ids:
+        for copy_index in range(count):
+            jobs.append({
+                'job_index': job_index,
+                'job_type': 'direct',
+                'country_id': country_id,
+                'preset_id': preset_id,
+                'user_id': user_id,
+                'copy_index': copy_index,
+                'status': 'pending',
+            })
+            job_index += 1
+    return jobs
+
+
+def _save_generation_job_batch(jobs, prefix='generation'):
+    batch_dir = PROJECT_ROOT / 'src' / 'reports' / 'generation_jobs'
+    batch_dir.mkdir(parents=True, exist_ok=True)
+    batch_path = batch_dir / f'{prefix}_batch_{int(time.time())}_{random.randint(1000, 9999)}.json'
+    batch_path.write_text(json.dumps({'job_type': 'generation', 'jobs': jobs}, ensure_ascii=False, indent=2), encoding='utf-8')
+    return str(batch_path)
+
+
+def _update_generation_job_file(job_file, job_index, status, product_id=None, error=''):
+    if not job_file:
+        return
+    try:
+        path = Path(job_file)
+        data = json.loads(path.read_text(encoding='utf-8'))
+        for job in data.get('jobs', []):
+            if job.get('job_index') == job_index:
+                job['status'] = status
+                if product_id:
+                    job['product_id'] = product_id
+                if error:
+                    job['error'] = error[:500]
+                break
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
+    except Exception as exc:
+        print(f'Generation job file update failed: {exc}')
+
+
+def _run_deferred_generation_batch(jobs, job_file=''):
+    if not job_file:
+        job_file = _save_generation_job_batch(jobs)
+    job_file_key = str(Path(job_file).resolve())
+    _ACTIVE_LOCAL_JOB_FILES.add(job_file_key)
+    try:
+        total = len(jobs)
+        for idx, job in enumerate(jobs, start=1):
+            if _local_generation_stop_requested(job_file):
+                _update_generation_job_file(job_file, job.get('job_index'), 'stopped')
+                continue
+            product_id = None
+            try:
+                if job.get('job_type') == 'direct':
+                    product_id = _run_deferred_direct_generation(job)
+                elif job.get('job_type') == 'source_image':
+                    product_id = _run_deferred_source_image_generation(job)
+                else:
+                    raise ValueError(f'Unknown generation job type: {job.get("job_type")}')
+                _update_generation_job_file(job_file, job.get('job_index'), 'completed', product_id=product_id)
+                print(f'Generation deferred batch progress: {idx}/{total} product_id={product_id} done')
+            except Exception as e:
+                _refresh_db_connection()
+                _update_generation_job_file(
+                    job_file, job.get('job_index'), 'failed',
+                    product_id=product_id, error=str(e),
+                )
+                print(f'Generation deferred batch progress: {idx}/{total} failed: {e}')
+    finally:
+        _ACTIVE_LOCAL_JOB_FILES.discard(job_file_key)
+
+
+def _run_deferred_direct_generation(job):
+    _ensure_project_root_on_path()
+    _refresh_db_connection()
+    country = Country.objects.get(id=job['country_id'])
+    preset = PromptPreset.objects.get(id=job['preset_id'], is_active=True)
+    product = Product.objects.create(
+        country=country,
+        prompt_preset=preset,
+        generation_mode='direct',
+        created_by_id=job.get('user_id'),
+        size_info='XS,S,M,L,XL,XXL,3XL,4XL',
+        status='processing',
+    )
+    _run_preset_generation(product.id)
+    return product.id
+
+
+def _run_single_text_backfill(product_id):
+    _refresh_db_connection()
+    Product.objects.filter(id=product_id).update(status='text_processing', error_message='正在补全文本...')
+    ok, err = _generate_text_with_retry(product_id)
+    _refresh_db_connection()
+    if ok:
+        Product.objects.filter(id=product_id).update(status='completed', error_message='')
+        return True
+    product = Product.objects.only('title').get(id=product_id)
+    if product.title.strip():
+        Product.objects.filter(id=product_id).update(status='completed', error_message='')
+        return True
+    Product.objects.filter(id=product_id).update(status='text_pending', error_message=err)
+    return False
+
+
+def _run_text_backfill_batch(product_ids, max_workers=None):
+    """后台补全文本（不调用 ComfyUI）"""
+    _ensure_project_root_on_path()
+    _refresh_db_connection()
+    success = 0
+    failed = 0
+    if max_workers is None:
+        max_workers = max(1, min(int(getattr(settings, 'TEXT_BACKFILL_CONCURRENCY', 4)), 8))
+    with ThreadPoolExecutor(max_workers=max_workers) as executor:
+        future_map = {
+            executor.submit(_run_single_text_backfill, product_id): product_id
+            for product_id in product_ids
+        }
+        for future in as_completed(future_map):
+            product_id = future_map[future]
+            try:
+                ok = future.result()
+            except Exception as exc:
+                _refresh_db_connection()
+                Product.objects.filter(id=product_id).update(
+                    status='text_pending',
+                    error_message=str(exc)[:500],
+                )
+                ok = False
+            if ok:
+                success += 1
+            else:
+                failed += 1
+            if (success + failed) % 5 == 0:
+                print(f'  Text backfill progress: {success+failed}/{len(product_ids)}')
+    print(f'Text backfill completed: success={success} failed={failed}')
+
+
+def _build_pod_jobs(product_preset_pairs, available_models):
+    presets = {
+        preset.id: preset
+        for preset in PrintDesignPreset.objects.filter(
+            id__in=[print_preset_id for _, print_preset_id in product_preset_pairs]
+        )
+    }
+    jobs = []
+    for product_id, print_preset_id in product_preset_pairs:
+        seed = product_id * 1000 + print_preset_id
+        preset = presets.get(print_preset_id)
+        candidate_models = _filter_models_for_print_preset(preset, available_models)
+        if not candidate_models:
+            candidate_models = available_models
+            print(
+                f'POD preset #{print_preset_id} has no available compatible model; '
+                'falling back to all available POD models.'
+            )
+        model = select_pod_model(candidate_models, seed=seed)
+        jobs.append((product_id, print_preset_id, model['key']))
+    return jobs
+
+
+def _blocked_model_keys_for_preset(preset):
+    text_mode = getattr(preset, 'text_mode', 'no_text') or 'no_text'
+    if text_mode not in {'text', 'mixed'}:
+        return set()
+    return set(PODModelBlock.objects.filter(
+        applies_to='text',
+    ).values_list('model_key', flat=True))
+
+
+def _filter_models_for_print_preset(preset, available_models):
+    compatible_keys = set(getattr(preset, 'compatible_models', []) or [])
+    blocked_keys = _blocked_model_keys_for_preset(preset)
+    return [
+        model for model in available_models
+        if (not compatible_keys or model['key'] in compatible_keys)
+        and model['key'] not in blocked_keys
+    ]
+
+
+def _select_model_for_print_preset(print_preset_id, available_models, seed):
+    preset = PrintDesignPreset.objects.filter(id=print_preset_id).first()
+    candidate_models = _filter_models_for_print_preset(preset, available_models)
+    if not candidate_models:
+        candidate_models = available_models
+        print(
+            f'POD preset #{print_preset_id} has no available compatible model; '
+            'falling back to all available POD models.'
+        )
+    return select_pod_model(candidate_models, seed=seed)
+
+
+def _build_deferred_pod_jobs(
+    print_preset_ids,
+    count,
+    country_id,
+    template_id,
+    user_id,
+    available_models,
+):
+    jobs = []
+    job_index = 1
+    for print_preset_id in print_preset_ids:
+        for copy_index in range(count):
+            seed = country_id * 1000000 + template_id * 10000 + print_preset_id * 100 + copy_index
+            model = _select_model_for_print_preset(print_preset_id, available_models, seed=seed)
+            jobs.append({
+                'job_index': job_index,
+                'country_id': country_id,
+                'template_id': template_id,
+                'print_preset_id': print_preset_id,
+                'user_id': user_id,
+                'pod_model_key': model['key'],
+                'seed': seed,
+                'status': 'pending',
+            })
+            job_index += 1
+    return jobs
+
+
+def _prepare_pod_jobs_for_execution(jobs):
+    model_order = [model['key'] for model in sorted(POD_MODEL_POOL, key=lambda m: (m.get('sort_order', 999), m['key']))]
+    if jobs and isinstance(jobs[0], dict):
+        order = {key: idx for idx, key in enumerate(model_order)}
+        return sorted(jobs, key=lambda job: (order.get(job.get('pod_model_key', ''), 999), job.get('job_index', 0)))
+    return group_jobs_by_pod_model(jobs, model_order=model_order)
+
+
+def _save_pod_job_batch(jobs):
+    batch_dir = PROJECT_ROOT / 'src' / 'reports' / 'pod_jobs'
+    batch_dir.mkdir(parents=True, exist_ok=True)
+    batch_path = batch_dir / f'pod_batch_{int(time.time())}_{random.randint(1000, 9999)}.json'
+    batch_path.write_text(json.dumps({'job_type': 'pod', 'jobs': jobs}, ensure_ascii=False, indent=2), encoding='utf-8')
+    return str(batch_path)
+
+
+def _update_pod_job_file(job_file, job_index, status, product_id=None, error=''):
+    if not job_file:
+        return
+    try:
+        path = Path(job_file)
+        data = json.loads(path.read_text(encoding='utf-8'))
+        for job in data.get('jobs', []):
+            if job.get('job_index') == job_index:
+                job['status'] = status
+                if product_id:
+                    job['product_id'] = product_id
+                if error:
+                    job['error'] = error[:500]
+                break
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
+    except Exception as exc:
+        print(f'POD job file update failed: {exc}')
+
+
+def _run_deferred_pod_generation_batch(jobs, job_file=''):
+    jobs = _prepare_pod_jobs_for_execution(jobs)
+    if not job_file:
+        job_file = _save_pod_job_batch(jobs)
+    job_file_key = str(Path(job_file).resolve())
+    _ACTIVE_LOCAL_JOB_FILES.add(job_file_key)
+    try:
+        total = len(jobs)
+        for idx, job in enumerate(jobs, start=1):
+            if _local_generation_stop_requested(job_file):
+                _update_pod_job_file(job_file, job.get('job_index'), 'stopped')
+                continue
+            try:
+                _update_pod_job_file(job_file, job.get('job_index'), 'running')
+                product_id = _run_deferred_pod_generation(job)
+                _update_pod_job_file(job_file, job.get('job_index'), 'completed', product_id=product_id)
+                print(f'POD deferred batch progress: {idx}/{total} product_id={product_id} done')
+            except Exception as e:
+                _refresh_db_connection()
+                _update_pod_job_file(job_file, job.get('job_index'), 'failed', error=str(e))
+                print(f'POD deferred batch progress: {idx}/{total} failed: {e}')
+    finally:
+        _ACTIVE_LOCAL_JOB_FILES.discard(job_file_key)
+
+
+def _run_deferred_pod_generation(job):
+    _ensure_project_root_on_path()
+    _refresh_db_connection()
+    country = Country.objects.get(id=job['country_id'])
+    template = TShirtTemplate.objects.get(id=job['template_id'])
+    pp = PrintDesignPreset.objects.get(id=job['print_preset_id'])
+
+    if not template or not template.is_pod_template:
+        raise ValueError('No POD template')
+    if not all([template.print_area_x is not None, template.print_area_y is not None,
+                template.print_area_width, template.print_area_height]):
+        raise ValueError('Template missing print area')
+
+    base_seed = int(job.get('seed') or random.randint(1, 999999999))
+    provider = ComfyUIProvider()
+    pod_model = get_pod_model_by_key(job.get('pod_model_key'))
+    if not pod_model:
+        available_models = provider.get_available_pod_models()
+        pod_model = select_pod_model(available_models, seed=base_seed)
+
+    from apps.generation.print_variants import build_random_print_prompt
+    from apps.generation.pod_text import prepare_print_images_for_pod
+    positive, negative, meta = build_random_print_prompt(pp, seed=base_seed)
+
+    t0 = time.time()
+    result = provider.generate_print_design(positive, params={
+        'seed': base_seed, 'negative_prompt': negative, 'pod_model': pod_model,
+    })
+    _refresh_db_connection()
+    if not result.images:
+        raise RuntimeError('Print design generation returned no image')
+    print_image = result.images[0]
+    t1 = time.time()
+
+    transparent = None
+    transparent = None
+    display_print_image = print_image
+    try:
+        display_print_image, transparent = prepare_print_images_for_pod(provider, print_image, meta.get('text_phrase') or '')
+        _refresh_db_connection()
+    except Exception as e:
+        display_print_image = print_image
+        print(f'  RMBG separate pass failed (will use in-composite RMBG): {e}')
+    t2 = time.time()
+
+    template_img = load_pil_image(template, 'image')
+    if transparent:
+        composite_result = provider.composite_pod_image_from_transparent(
+            template_img, transparent,
+            x=template.print_area_x, y=template.print_area_y,
+            width=template.print_area_width, height=template.print_area_height,
+            scale=float(getattr(settings, 'POD_PRINT_SCALE', 1.15)),
+        )
+    else:
+        composite_result = provider.composite_pod_image(
+            template_img, display_print_image,
+            x=template.print_area_x, y=template.print_area_y,
+            width=template.print_area_width, height=template.print_area_height,
+            scale=float(getattr(settings, 'POD_PRINT_SCALE', 1.15)),
+        )
+    _refresh_db_connection()
+    if not composite_result or not composite_result.images:
+        raise RuntimeError('Composite returned no image')
+    final_image = composite_result.images[0]
+    t3 = time.time()
+
+    product = Product.objects.create(
+        country=country,
+        generation_mode='pod',
+        template=template,
+        created_by_id=job.get('user_id'),
+        size_info='XS,S,M,L,XL,XXL,3XL,4XL',
+        status='processing',
+        seed=base_seed,
+    )
+    print_design = PrintDesign.objects.create(
+        preset=pp, shirt_color=pp.shirt_color,
+        prompt=positive, negative_prompt=negative,
+        variation_metadata={**meta, 'pod_model_key': pod_model.get('key'), 'pod_model_name': pod_model.get('name')},
+        seed=base_seed,
+    )
+
+    buf = io.BytesIO()
+    print_image.save(buf, format='PNG')
+    buf.seek(0)
+    print_design.raw_image.save(f'p{product.id}_print.png', ContentFile(buf.getvalue()), save=True)
+
+    if transparent:
+        buf2 = io.BytesIO()
+        transparent.save(buf2, format='PNG')
+        buf2.seek(0)
+        print_design.transparent_image.save(f'p{product.id}_print_trans.png', ContentFile(buf2.getvalue()), save=True)
+        if easyimage_configured():
+            try:
+                result = upload_image_bytes(buf2.getvalue(), f'p{product.id}_print_trans.png', 'image/png')
+                _refresh_db_connection()
+                print_design.transparent_image_url = result.url
+                print_design.transparent_image_delete_url = result.delete_url
+                print_design.save(update_fields=['transparent_image_url', 'transparent_image_delete_url'])
+            except Exception as e:
+                print(f'  EasyImage upload transparent failed: {e}')
+
+    product.print_design = print_design
+    product.save(update_fields=['print_design'])
+
+    buf3 = io.BytesIO()
+    final_image.save(buf3, format='JPEG', quality=92)
+    buf3.seek(0)
+    sku = ProductSKU.objects.create(product=product)
+    sku.mockup_image.save(f'p{product.id}_pod.jpg', ContentFile(buf3.getvalue()), save=True)
+    if easyimage_configured():
+        try:
+            result = upload_image_bytes(buf3.getvalue(), f'p{product.id}_pod.jpg', 'image/jpeg')
+            _refresh_db_connection()
+            sku.mockup_image_url = result.url
+            sku.mockup_image_delete_url = result.delete_url
+            sku.save(update_fields=['mockup_image_url', 'mockup_image_delete_url'])
+        except Exception as e:
+            print(f'  EasyImage upload POD SKU failed: {e}')
+
+    t4 = time.time()
+    Product.objects.filter(id=product.id).update(status='text_processing', seed=base_seed, error_message='等待生成标题和描述...')
+    print(f'POD#{product.id} print_gen={t1-t0:.1f}s rmbg={t2-t1:.1f}s composite={t3-t2:.1f}s db_save={t4-t3:.1f}s text_scheduled')
+    _schedule_pod_text_completion(product.id, base_seed)
+    return product.id
+
+
 def _run_pod_generation_batch(jobs, max_workers=None, batch_sleep=None):
-    """POD 批量生成 — 小并发执行，避免 ComfyUI 过载"""
+    """POD 批量生成 — 小并发执行，并发数控制 ComfyUI 压力"""
     if max_workers is None:
         max_workers = max(1, min(int(getattr(settings, 'POD_BATCH_CONCURRENCY', 2)), 8))
     if batch_sleep is None:
-        batch_sleep = getattr(settings, 'POD_BATCH_SLEEP', 1)
+        batch_sleep = getattr(settings, 'POD_BATCH_SLEEP', 0)
 
+    jobs = _prepare_pod_jobs_for_execution(jobs)
+    _refresh_db_connection()
+    # Heavy GGUF/text-encoder models should run serially to avoid repeated model
+    # swaps and VRAM spikes.
+    max_workers = 1
     total = len(jobs)
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
         future_map = {
-            executor.submit(_run_pod_generation, product_id, print_preset_id): (idx, product_id)
-            for idx, (product_id, print_preset_id) in enumerate(jobs, start=1)
+            executor.submit(_run_pod_generation, product_id, print_preset_id, pod_model_key): (idx, product_id)
+            for idx, (product_id, print_preset_id, pod_model_key) in enumerate(
+                [(job[0], job[1], job[2] if len(job) >= 3 else '') for job in jobs],
+                start=1,
+            )
         }
         for future in as_completed(future_map):
             idx, product_id = future_map[future]
             try:
                 future.result()
+                _refresh_db_connection()
                 print(f'POD batch progress: {idx}/{total} product_id={product_id} done')
             except Exception as e:
+                _refresh_db_connection()
                 Product.objects.filter(id=product_id).update(
                     status='failed', error_message=str(e)[:500])
                 print(f'POD batch progress: {idx}/{total} product_id={product_id} failed: {e}')
-            time.sleep(batch_sleep)
+            if batch_sleep and batch_sleep > 0:
+                time.sleep(batch_sleep)
 
 
-def _run_pod_generation(product_id, print_preset_id):
+def _run_pod_generation(product_id, print_preset_id, pod_model_key=''):
     """POD 模式: 生成印花 → 去背景 → 合成到模板 → 保存 SKU"""
     if str(PROJECT_ROOT) not in sys.path:
         sys.path.insert(0, str(PROJECT_ROOT))
 
+    _refresh_db_connection()
     product = Product.objects.select_related('template', 'country').get(id=product_id)
     pp = PrintDesignPreset.objects.get(id=print_preset_id)
     Product.objects.filter(id=product_id).update(status='processing', error_message='')
@@ -1753,28 +2950,38 @@ def _run_pod_generation(product_id, print_preset_id):
     rng = random.Random(product_id * 1000 + print_preset_id)
     base_seed = rng.randint(1, 999999999)
     provider = ComfyUIProvider()
+    pod_model = get_pod_model_by_key(pod_model_key)
+    if not pod_model:
+        available_models = provider.get_available_pod_models()
+        pod_model = select_pod_model(available_models, seed=product_id * 1000 + print_preset_id)
 
     # Step 1: 生成随机印花 prompt
     from apps.generation.print_variants import build_random_print_prompt
+    from apps.generation.pod_text import prepare_print_images_for_pod
     positive, negative, meta = build_random_print_prompt(pp, seed=base_seed)
 
     print(f'\n{"="*60}')
     print(f'POD Product#{product_id} | PrintPreset: {pp.name} | Seed: {base_seed}')
+    print(f'POD Model: {pod_model.get("key")} | {pod_model.get("name")}')
     print(f'Variation: {meta["palette"]} | {meta["composition"]} | {meta["elements"]}')
     print(f'{"="*60}')
 
     # Step 2: ComfyUI 生成印花
+    t0 = time.time()
     try:
         result = provider.generate_print_design(positive, params={
-            'seed': base_seed, 'negative_prompt': negative,
+            'seed': base_seed, 'negative_prompt': negative, 'pod_model': pod_model,
         })
+        _refresh_db_connection()
         if not result.images:
             Product.objects.filter(id=product_id).update(status='failed', error_message='Print design generation returned no image')
             return
         print_image = result.images[0]
     except Exception as e:
+        _refresh_db_connection()
         Product.objects.filter(id=product_id).update(status='failed', error_message=f'Print gen failed: {str(e)[:200]}')
         return
+    t1 = time.time()
 
     # Step 3: 保存原始印花
     buf = io.BytesIO()
@@ -1783,40 +2990,64 @@ def _run_pod_generation(product_id, print_preset_id):
     print_design = PrintDesign.objects.create(
         preset=pp, shirt_color=pp.shirt_color,
         prompt=positive, negative_prompt=negative,
-        variation_metadata=meta, seed=base_seed,
+        variation_metadata={**meta, 'pod_model_key': pod_model.get('key'), 'pod_model_name': pod_model.get('name')},
+        seed=base_seed,
     )
     print_design.raw_image.save(f'p{product_id}_print.png', ContentFile(buf.getvalue()), save=True)
     product.print_design = print_design
     product.save()
 
     # Step 4: 保存透明印花（尝试单独去背景，失败不阻塞）
+    transparent = None
     try:
-        bg_result = provider.remove_print_background(print_image)
-        if bg_result and bg_result.images:
-            transparent = bg_result.images[0]
+        display_print_image, transparent = prepare_print_images_for_pod(provider, print_image, meta.get('text_phrase') or '')
+        _refresh_db_connection()
+        if transparent:
             buf2 = io.BytesIO()
             transparent.save(buf2, format='PNG')
             buf2.seek(0)
             print_design.transparent_image.save(f'p{product_id}_print_trans.png', ContentFile(buf2.getvalue()), save=True)
+            if easyimage_configured():
+                try:
+                    result = upload_image_bytes(buf2.getvalue(), f'p{product_id}_print_trans.png', 'image/png')
+                    _refresh_db_connection()
+                    print_design.transparent_image_url = result.url
+                    print_design.transparent_image_delete_url = result.delete_url
+                    print_design.save(update_fields=['transparent_image_url', 'transparent_image_delete_url'])
+                except Exception as e:
+                    print(f'  EasyImage upload transparent failed: {e}')
     except Exception as e:
         print(f'  RMBG separate pass failed (will use in-composite RMBG): {e}')
+    t2 = time.time()
 
-    # Step 5: 合成到模板（composite_pod_image 内部做 RMBG + resize + composite with real mask）
+    # Step 5: 合成到模板
+    # 如果透明图可用，直接用透明图合成（避免重复 RMBG）；否则走旧流程
     try:
-        template_img = Image.open(template.image.path)
-        composite_result = provider.composite_pod_image(
-            template_img, print_image,
-            x=template.print_area_x, y=template.print_area_y,
-            width=template.print_area_width, height=template.print_area_height,
-            scale=float(getattr(settings, 'POD_PRINT_SCALE', 1.15)),
-        )
+        template_img = load_pil_image(template, 'image')
+        if transparent:
+            composite_result = provider.composite_pod_image_from_transparent(
+                template_img, transparent,
+                x=template.print_area_x, y=template.print_area_y,
+                width=template.print_area_width, height=template.print_area_height,
+                scale=float(getattr(settings, 'POD_PRINT_SCALE', 1.15)),
+            )
+        else:
+            composite_result = provider.composite_pod_image(
+                template_img, display_print_image,
+                x=template.print_area_x, y=template.print_area_y,
+                width=template.print_area_width, height=template.print_area_height,
+                scale=float(getattr(settings, 'POD_PRINT_SCALE', 1.15)),
+            )
+        _refresh_db_connection()
         if not composite_result or not composite_result.images:
             Product.objects.filter(id=product_id).update(status='failed', error_message='Composite returned no image')
             return
         final_image = composite_result.images[0]
     except Exception as e:
+        _refresh_db_connection()
         Product.objects.filter(id=product_id).update(status='failed', error_message=f'Composite failed: {str(e)[:300]}')
         return
+    t3 = time.time()
 
     # Step 6: 保存最终 SKU
     ProductSKU.objects.filter(product_id=product_id).delete()
@@ -1825,17 +3056,22 @@ def _run_pod_generation(product_id, print_preset_id):
     buf3.seek(0)
     sku = ProductSKU.objects.create(product=product)
     sku.mockup_image.save(f'p{product_id}_pod.jpg', ContentFile(buf3.getvalue()), save=True)
+    if easyimage_configured():
+        try:
+            result = upload_image_bytes(buf3.getvalue(), f'p{product_id}_pod.jpg', 'image/jpeg')
+            _refresh_db_connection()
+            sku.mockup_image_url = result.url
+            sku.mockup_image_delete_url = result.delete_url
+            sku.save(update_fields=['mockup_image_url', 'mockup_image_delete_url'])
+        except Exception as e:
+            print(f'  EasyImage upload POD SKU failed: {e}')
 
-    # Step 7: 生成标题和描述
-    try:
-        _generate_text_v2(product_id)
-        Product.objects.filter(id=product_id).update(status='completed', seed=base_seed)
-    except Exception as e:
-        import traceback
-        Product.objects.filter(id=product_id).update(status='text_pending', seed=base_seed, error_message=str(e)[:500])
-        print(f'POD text gen failed for {product_id}: {e}\n{traceback.format_exc()}')
-        return
-    print(f'POD Product#{product_id} completed')
+    t4 = time.time()
+    print(f'POD#{product_id} print_gen={t1-t0:.1f}s rmbg={t2-t1:.1f}s composite={t3-t2:.1f}s save={t4-t3:.1f}s text_started')
+
+    # Step 7: Generate title/description serially to avoid hundreds of DB-using
+    # text threads piling up during large POD batches.
+    _run_pod_text_completion(product_id, base_seed)
 
 
 def _run_source_image_text_generation(product_id):
@@ -1849,6 +3085,54 @@ def _run_source_image_text_generation(product_id):
         import traceback
         Product.objects.filter(id=product_id).update(status='text_pending', error_message=str(e)[:500])
         print(f'Source image text gen failed for {product_id}: {e}\n{traceback.format_exc()}')
+
+
+def _build_deferred_source_image_jobs(asset_ids, country_id, user_id):
+    jobs = []
+    for job_index, asset_id in enumerate(asset_ids, start=1):
+        jobs.append({
+            'job_index': job_index,
+            'job_type': 'source_image',
+            'country_id': country_id,
+            'asset_id': asset_id,
+            'user_id': user_id,
+            'status': 'pending',
+        })
+    return jobs
+
+
+def _run_deferred_source_image_generation(job):
+    _ensure_project_root_on_path()
+    _refresh_db_connection()
+    country = Country.objects.get(id=job['country_id'])
+    asset = ImageAsset.objects.get(id=job['asset_id'], is_active=True)
+    if asset.created_product:
+        return asset.created_product_id
+
+    product = Product.objects.create(
+        country=country,
+        generation_mode='source_image',
+        created_by_id=job.get('user_id'),
+        size_info='XS,S,M,L,XL,XXL,3XL,4XL',
+        status='processing',
+    )
+    sku_name = 'Black' if asset.color == 'black' else 'White'
+    sku = ProductSKU.objects.create(product=product, sku_name=sku_name)
+
+    with asset.image.open('rb') as image_file:
+        data = image_file.read()
+    sku.mockup_image.save(f'asset_{asset.id}_{asset.original_filename}', ContentFile(data), save=True)
+    result = upload_file_bytes_to_easyimage(data, f'asset_{asset.id}_{asset.original_filename}', 'image/jpeg')
+    _refresh_db_connection()
+    if result:
+        sku.mockup_image_url = result.url
+        sku.mockup_image_delete_url = result.delete_url
+        sku.save(update_fields=['mockup_image_url', 'mockup_image_delete_url'])
+
+    asset.created_product = product
+    asset.save(update_fields=['created_product'])
+    _run_source_image_text_generation(product.id)
+    return product.id
 
 
 def _summarize_pod_print_for_text(print_design) -> str:
@@ -1893,6 +3177,7 @@ def _clean_generated_description(text: str) -> str:
 
 def _generate_text_v2(product_id):
     """用 DeepSeek 生成商品标题和描述"""
+    _ensure_project_root_on_path()
     from apps.generation.deepseek import DeepSeekProvider
     from ai.prompts.loader import build_text_prompt
     product = Product.objects.select_related(
@@ -1984,6 +3269,17 @@ def image_asset_upload(request):
                 file_hash=file_hash,
             )
             imported += 1
+            # Upload to EasyImage
+            if easyimage_configured():
+                try:
+                    result = upload_image_bytes(data, orig_name, f.content_type or 'image/jpeg')
+                    asset = ImageAsset.objects.filter(file_hash=file_hash, color=color).first()
+                    if asset:
+                        asset.image_url = result.url
+                        asset.image_delete_url = result.delete_url
+                        asset.save(update_fields=['image_url', 'image_delete_url'])
+                except Exception as e:
+                    print(f'EasyImage upload asset failed: {e}')
 
         messages.success(request,
             f'已导入 {imported} 张，跳过 {skipped_dup} 个重复图片，跳过 {skipped_non_image} 个非图片文件')
@@ -2012,7 +3308,8 @@ def image_asset_create_products(request):
         messages.error(request, '无效的国家代码')
         return redirect('image_asset_list')
 
-    created, skipped = 0, 0
+    selected_asset_ids = []
+    skipped = 0
     for aid in ids:
         try:
             asset = ImageAsset.objects.get(id=aid, is_active=True)
@@ -2021,31 +3318,30 @@ def image_asset_create_products(request):
         if asset.created_product:
             skipped += 1
             continue
+        selected_asset_ids.append(asset.id)
 
-        product = Product.objects.create(
-            country=country, generation_mode='source_image',
-            size_info='XS,S,M,L,XL,XXL,3XL,4XL', status='processing',
-        )
-        sku_name = 'Black' if asset.color == 'black' else 'White'
-        sku = ProductSKU.objects.create(product=product, sku_name=sku_name)
+    if not selected_asset_ids:
+        messages.info(request, f'没有可创建的素材，跳过 {skipped} 个已生成素材')
+        return redirect('image_asset_list')
 
-        # Copy image to SKU
-        buf = io.BytesIO(asset.image.read())
-        sku.mockup_image.save(f'asset_{asset.id}_{asset.original_filename}', ContentFile(buf.getvalue()), save=True)
+    jobs = _build_deferred_source_image_jobs(
+        asset_ids=selected_asset_ids,
+        country_id=country.id,
+        user_id=request.user.id if request.user.is_authenticated else None,
+    )
+    job_file = _save_generation_job_batch(jobs, prefix='source_image')
+    threading.Thread(target=_run_deferred_generation_batch, args=(jobs, job_file), daemon=True).start()
 
-        asset.created_product = product
-        asset.save()
-        created += 1
-
-        # Generate text in background with status wrapper
-        threading.Thread(target=_run_source_image_text_generation, args=(product.id,), daemon=True).start()
-
-    messages.success(request, f'已创建 {created} 个产品，跳过 {skipped} 个已生成素材')
+    messages.success(request, f'已创建 {len(jobs)} 个素材图本地生成任务，跳过 {skipped} 个已生成素材。')
     return redirect('product_list')
 
 @staff_required
 def image_asset_delete(request, aid):
     asset = get_object_or_404(ImageAsset, id=aid)
+    # Delete EasyImage image if not used by any product
+    if asset.image_delete_url and not asset.created_product:
+        from apps.storage.easyimage import delete_image
+        delete_image(asset.image_delete_url)
     asset.is_active = False
     asset.save()
     messages.success(request, f'已停用「{asset.original_filename}」')
@@ -2056,6 +3352,10 @@ def image_asset_batch_delete(request):
     ids = request.GET.getlist('ids')
     ids = [int(i) for i in ids if i.isdigit()]
     if ids:
+        from apps.storage.easyimage import delete_image
+        for asset in ImageAsset.objects.filter(id__in=ids):
+            if asset.image_delete_url and not asset.created_product:
+                delete_image(asset.image_delete_url)
         ImageAsset.objects.filter(id__in=ids).update(is_active=False)
         messages.success(request, f'已停用 {len(ids)} 个素材')
     return redirect('image_asset_list')
@@ -2063,3 +3363,5 @@ def image_asset_batch_delete(request):
 
 # Import at bottom to avoid circular
 from apps.generation.comfyui import ComfyUIProvider
+from apps.storage.easyimage import is_configured as easyimage_configured, upload_image_bytes
+from apps.storage.image_helpers import load_pil_image, save_image_to_easyimage, upload_file_bytes_to_easyimage

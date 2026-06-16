@@ -1,0 +1,109 @@
+<div class="d-flex align-items-center mb-3">
+    <a href="{% url 'tiktok_profile_list' %}" class="btn btn-sm btn-outline-secondary me-2"><i class="bi bi-arrow-left"></i></a>
+    <h5 class="mb-0">{% if is_create %}新建 TikTok 上架配置{% else %}编辑 "{{ p.name }}"{% endif %}</h5>
+</div>
+
+<form method="post">
+{% csrf_token %}
+<div class="card mb-3">
+    <div class="card-header fw-bold">基本信息</div>
+    <div class="card-body">
+        <div class="row g-2">
+            <div class="col-md-4"><label class="form-label small">名称</label><input type="text" name="name" class="form-control form-control-sm" value="{% if p %}{{ p.name }}{% endif %}" required></div>
+            <div class="col-md-4"><label class="form-label small">分类 (Category)</label><input type="text" name="category" class="form-control form-control-sm" value="{% if p %}{{ p.category }}{% else %}Men's Tops/T-shirts{% endif %}"></div>
+            <div class="col-md-4"><label class="form-label small">品牌 (Brand)</label><input type="text" name="brand" class="form-control form-control-sm" value="{% if p %}{{ p.brand }}{% else %}No brand{% endif %}"></div>
+        </div>
+        <div class="mt-2"><label class="form-label small">产品描述 (Product Description)</label><textarea name="product_description" class="form-control form-control-sm" rows="2">{% if p %}{{ p.product_description }}{% endif %}</textarea></div>
+    </div>
+</div>
+
+<div class="card mb-3">
+    <div class="card-header fw-bold">变体 (Variations)</div>
+    <div class="card-body">
+        <div class="row g-2">
+            <div class="col-md-4"><label class="form-label small">Primary Variation Name</label><input type="text" name="primary_variation_name" class="form-control form-control-sm" value="{% if p %}{{ p.primary_variation_name }}{% else %}COLOR{% endif %}"></div>
+            <div class="col-md-4"><label class="form-label small">Primary Variation Value</label><input type="text" name="primary_variation_value" class="form-control form-control-sm" value="{% if p %}{{ p.primary_variation_value }}{% else %}Default{% endif %}"></div>
+            <div class="col-md-4"><label class="form-label small">Primary Variation Image URL</label><input type="url" name="primary_variation_image" class="form-control form-control-sm" value="{% if p %}{{ p.primary_variation_image }}{% endif %}"></div>
+        </div>
+        <div class="row g-2 mt-2">
+            <div class="col-md-4"><label class="form-label small">Secondary Variation Name</label><input type="text" name="secondary_variation_name" class="form-control form-control-sm" value="{% if p %}{{ p.secondary_variation_name }}{% else %}SIZE{% endif %}"></div>
+            <div class="col-md-8"><label class="form-label small">尺码列表 (逗号分隔)</label><input type="text" name="size_values" class="form-control form-control-sm" value="{% if p %}{{ p.size_values }}{% else %}S,M,L,XL,2XL,3XL,4XL{% endif %}"></div>
+        </div>
+    </div>
+</div>
+
+<div class="card mb-3">
+    <div class="card-header fw-bold">图片 (Images 2-9)</div>
+    <div class="card-body">
+        <div class="row g-2">
+            {% for n in '23456789'|make_list %}
+            <div class="col-md-6"><label class="form-label small">Image {{ n }} URL</label><input type="url" name="image_{{ n }}" class="form-control form-control-sm" value="{% if p %}{% with key='image_'|add:n %}{{ p|getattr:key }}{% endwith %}{% endif %}"></div>
+            {% endfor %}
+        </div>
+        <small class="text-muted">如果没有自己的图片 URL，保留默认值即可。</small>
+    </div>
+</div>
+
+<div class="card mb-3">
+    <div class="card-header fw-bold">价格与库存</div>
+    <div class="card-body">
+        <div class="row g-2">
+            <div class="col-md-3"><label class="form-label small">零售价 (Retail Price)</label><input type="number" step="0.01" name="retail_price" class="form-control form-control-sm" value="{% if p %}{{ p.retail_price }}{% else %}300{% endif %}"></div>
+            <div class="col-md-3"><label class="form-label small">库存 (Quantity)</label><input type="number" name="quantity" class="form-control form-control-sm" value="{% if p %}{{ p.quantity }}{% else %}200{% endif %}"></div>
+            <div class="col-md-3"><label class="form-label small">SKU 前缀</label><input type="text" name="seller_sku_prefix" class="form-control form-control-sm" value="{% if p %}{{ p.seller_sku_prefix }}{% endif %}" placeholder="留空自动生成"></div>
+            <div class="col-md-3"><label class="form-label small">起订量</label><input type="number" name="minimum_order_quantity" class="form-control form-control-sm" value="{% if p and p.minimum_order_quantity %}{{ p.minimum_order_quantity }}{% endif %}" placeholder="可选"></div>
+        </div>
+    </div>
+</div>
+
+<div class="card mb-3">
+    <div class="card-header fw-bold">物流 (Package)</div>
+    <div class="card-body">
+        <div class="row g-2">
+            <div class="col-md-3"><label class="form-label small">重量 (g)</label><input type="number" step="0.01" name="package_weight_g" class="form-control form-control-sm" value="{% if p %}{{ p.package_weight_g }}{% else %}200{% endif %}"></div>
+            <div class="col-md-3"><label class="form-label small">长 (cm)</label><input type="number" step="0.01" name="package_length_cm" class="form-control form-control-sm" value="{% if p %}{{ p.package_length_cm }}{% else %}10{% endif %}"></div>
+            <div class="col-md-3"><label class="form-label small">宽 (cm)</label><input type="number" step="0.01" name="package_width_cm" class="form-control form-control-sm" value="{% if p %}{{ p.package_width_cm }}{% else %}10{% endif %}"></div>
+            <div class="col-md-3"><label class="form-label small">高 (cm)</label><input type="number" step="0.01" name="package_height_cm" class="form-control form-control-sm" value="{% if p %}{{ p.package_height_cm }}{% else %}5{% endif %}"></div>
+        </div>
+        <div class="mt-2"><label class="form-label small">Delivery Options</label><textarea name="delivery" class="form-control form-control-sm" rows="2">{% if p %}{{ p.delivery }}{% else %}The delivery options for this product are the same as the delivery options for the shop.  {% endif %}</textarea></div>
+    </div>
+</div>
+
+<div class="card mb-3">
+    <div class="card-header fw-bold">其他</div>
+    <div class="card-body">
+        <div class="row g-2">
+            <div class="col-md-4"><label class="form-label small">COD</label><select name="cod" class="form-select form-select-sm"><option value="Y" {% if not p or p.cod == 'Y' %}selected{% endif %}>Y</option><option value="N" {% if p and p.cod == 'N' %}selected{% endif %}>N</option></select></div>
+            <div class="col-md-4"><label class="form-label small">Shipping Insurance</label><input type="text" name="shipping_insurance" class="form-control form-control-sm" value="{% if p %}{{ p.shipping_insurance }}{% else %}Optional{% endif %}"></div>
+            <div class="col-md-4"><label class="form-label small">Size Chart URL</label><input type="url" name="size_chart" class="form-control form-control-sm" value="{% if p %}{{ p.size_chart }}{% endif %}"></div>
+        </div>
+    </div>
+</div>
+
+<div class="card mb-3">
+    <div class="card-header fw-bold">商品属性</div>
+    <div class="card-body">
+        <div class="row g-2">
+            <div class="col-md-3"><label class="form-label small">Materials</label><input type="text" name="materials" class="form-control form-control-sm" value="{% if p %}{{ p.materials }}{% else %}Cotton{% endif %}"></div>
+            <div class="col-md-3"><label class="form-label small">Pattern</label><input type="text" name="pattern" class="form-control form-control-sm" value="{% if p %}{{ p.pattern }}{% else %}Digital Print{% endif %}"></div>
+            <div class="col-md-3"><label class="form-label small">Neckline</label><input type="text" name="neckline" class="form-control form-control-sm" value="{% if p %}{{ p.neckline }}{% else %}Crew Neck{% endif %}"></div>
+            <div class="col-md-3"><label class="form-label small">Sleeve Length</label><input type="text" name="sleeve_length" class="form-control form-control-sm" value="{% if p %}{{ p.sleeve_length }}{% else %}3/4 Sleeve{% endif %}"></div>
+        </div>
+        <div class="row g-2 mt-2">
+            <div class="col-md-3"><label class="form-label small">Season</label><input type="text" name="season" class="form-control form-control-sm" value="{% if p %}{{ p.season }}{% else %}All Seasons{% endif %}"></div>
+            <div class="col-md-3"><label class="form-label small">Style</label><input type="text" name="style" class="form-control form-control-sm" value="{% if p %}{{ p.style }}{% else %}Basic{% endif %}"></div>
+            <div class="col-md-3"><label class="form-label small">Fit</label><input type="text" name="fit" class="form-control form-control-sm" value="{% if p %}{{ p.fit }}{% else %}Fitted{% endif %}"></div>
+            <div class="col-md-3"><label class="form-label small">Stretch</label><input type="text" name="stretch" class="form-control form-control-sm" value="{% if p %}{{ p.stretch }}{% endif %}"></div>
+        </div>
+        <div class="row g-2 mt-2">
+            <div class="col-md-6"><label class="form-label small">Washing Instructions</label><input type="text" name="washing_instructions" class="form-control form-control-sm" value="{% if p %}{{ p.washing_instructions }}{% else %}Machine Washable{% endif %}"></div>
+            <div class="col-md-6"><label class="form-label small">Waist Height</label><input type="text" name="waist_height" class="form-control form-control-sm" value="{% if p %}{{ p.waist_height }}{% endif %}"></div>
+        </div>
+    </div>
+</div>
+
+<div class="mb-3"><label class="form-check-label small"><input type="checkbox" name="is_active" class="form-check-input" {% if not p or p.is_active %}checked{% endif %}> 启用</label></div>
+
+<button type="submit" class="btn btn-primary rounded-pill"><i class="bi bi-check-lg"></i> 保存</button>
+<a href="{% url 'tiktok_profile_list' %}" class="btn btn-outline-secondary rounded-pill">取消</a>
+</form>

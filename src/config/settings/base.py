@@ -24,6 +24,7 @@ INSTALLED_APPS = [
     'apps.products',
     'apps.generation',
     'apps.export_app',
+    'apps.storage',
     'apps.dashboard',
 ]
 
@@ -118,10 +119,17 @@ AWS_QUERYSTRING_AUTH = False
 # AI provider settings
 COMFYUI_BASE_URL = config('COMFYUI_BASE_URL', default='http://localhost:7860')
 COMFYUI_MODEL = config('COMFYUI_MODEL', default='juggernautXL_v9Rundiffusionphoto2.safetensors')
+POD_BATCH_CONCURRENCY = config('POD_BATCH_CONCURRENCY', default=1, cast=int)
+POD_BATCH_SLEEP = config('POD_BATCH_SLEEP', default=0, cast=float)
+POD_PRINT_SCALE = config('POD_PRINT_SCALE', default=1.15, cast=float)
 OLLAMA_BASE_URL = config('OLLAMA_BASE_URL', default='http://localhost:11434')
 OLLAMA_MODEL = config('OLLAMA_MODEL', default='qwen2.5:14b')
 
 # DeepSeek API (via 抖音 Coding Plan)
 DEEPSEEK_API_KEY = config('DEEPSEEK_API_KEY', default='')
 DEEPSEEK_BASE_URL = config('DEEPSEEK_BASE_URL', default='https://ark.cn-beijing.volces.com/api/coding/v3')
-DEEPSEEK_MODEL = config('DEEPSEEK_MODEL', default='deepseek-v4-flash')
+DEEPSEEK_MODEL = config('DEEPSEEK_MODEL', default='Doubao-Seed-2.0-lite')
+
+# EasyImage self-hosted image hosting
+EASYIMAGE_API_URL = config('EASYIMAGE_API_URL', default='')
+EASYIMAGE_TOKEN = config('EASYIMAGE_TOKEN', default='')

@@ -1,0 +1,46 @@
+{% extends 'dashboard/base.html' %}
+{% block title %}TikTok 上架配置{% endblock %}
+{% block content %}
+<div class="d-flex justify-content-between align-items-center mb-3">
+    <h5 class="mb-0"><i class="bi bi-file-earmark-spreadsheet"></i> TikTok 上架配置</h5>
+    <a href="{% url 'tiktok_profile_create' %}" class="btn btn-primary rounded-pill btn-sm">
+        <i class="bi bi-plus-lg"></i> 新建配置
+    </a>
+</div>
+<p class="text-muted small">管理导出 TikTok 商品 Excel 时的静态字段（品牌、价格、尺码、物流等）。每个配置可按国家绑定到 T 恤模板。</p>
+
+{% if profiles %}
+<div class="table-responsive">
+<table class="table table-hover table-sm align-middle">
+    <thead class="table-light">
+        <tr>
+            <th>名称</th><th>国家</th><th>分类</th><th>价格</th><th>库存</th><th>尺码</th><th>状态</th><th style="width:140px"></th>
+        </tr>
+    </thead>
+    <tbody>
+    {% for p in profiles %}
+        <tr>
+            <td><strong>{{ p.name }}</strong></td>
+            <td>{% if p.country %}<span class="badge bg-info">{{ p.country.code }}</span>{% else %}<span class="badge bg-warning text-dark">未设置</span>{% endif %}</td>
+            <td>{{ p.category }}</td>
+            <td>{{ p.retail_price }}</td>
+            <td>{{ p.quantity }}</td>
+            <td>{{ p.size_values }}</td>
+            <td>{% if p.is_active %}<span class="badge bg-success">启用</span>{% else %}<span class="badge bg-secondary">停用</span>{% endif %}</td>
+            <td class="text-end">
+                <a href="{% url 'tiktok_profile_edit' p.id %}" class="btn btn-sm btn-outline-secondary" title="编辑"><i class="bi bi-pencil"></i></a>
+                <a href="{% url 'tiktok_profile_copy' p.id %}" class="btn btn-sm btn-outline-info" title="复制"><i class="bi bi-copy"></i></a>
+                <a href="{% url 'tiktok_profile_delete' p.id %}" class="btn btn-sm btn-outline-danger" title="删除"><i class="bi bi-trash"></i></a>
+            </td>
+        </tr>
+    {% endfor %}
+    </tbody>
+</table>
+</div>
+{% else %}
+<div class="text-center py-5 text-muted">
+    <i class="bi bi-file-earmark-spreadsheet fs-1"></i>
+    <p class="mt-2">还没有 TikTok 上架配置，请新建一个。</p>
+</div>
+{% endif %}
+{% endblock %}

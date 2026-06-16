@@ -27,6 +27,28 @@
                     <label class="form-label">负面 Prompt</label>
                     <textarea name="negative_prompt" class="form-control" rows="4" style="font-family:monospace;font-size:13px;">{{ preset.negative_prompt }}</textarea>
                 </div>
+                {% if preset_type == 'print' %}
+                <div class="mb-3">
+                    <label class="form-label">POD text mode</label>
+                    <select name="text_mode" class="form-select">
+                        <option value="no_text" {% if preset.text_mode == 'no_text' %}selected{% endif %}>No text</option>
+                        <option value="text" {% if preset.text_mode == 'text' %}selected{% endif %}>Text required</option>
+                        <option value="mixed" {% if preset.text_mode == 'mixed' %}selected{% endif %}>Mixed / optional text</option>
+                    </select>
+                </div>
+                <div class="mb-3">
+                    <label class="form-label">Compatible POD models</label>
+                    <div class="border rounded p-3">
+                        <div class="small text-muted mb-2">Leave all unchecked to allow every currently available POD model.</div>
+                        {% for model in pod_model_options %}
+                        <div class="form-check">
+                            <input class="form-check-input" type="checkbox" name="compatible_models" value="{{ model.key }}" id="model_{{ model.key }}" {% if model.key in preset.compatible_models %}checked{% endif %}>
+                            <label class="form-check-label" for="model_{{ model.key }}">{{ model.name }} <code>{{ model.key }}</code></label>
+                        </div>
+                        {% endfor %}
+                    </div>
+                </div>
+                {% endif %}
                 <div class="form-check form-switch">
                     <input class="form-check-input" type="checkbox" name="is_active" {% if preset.is_active %}checked{% endif %}>
                     <label class="form-check-label">启用</label>

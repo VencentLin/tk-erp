@@ -44,14 +44,26 @@ urlpatterns = [
 
     # Products
     path('products/', views.product_list, name='product_list'),
+    path('products/local-progress/clear/', views.product_clear_local_progress, name='product_clear_local_progress'),
+    path('products/local-progress/stop/', views.product_stop_local_progress, name='product_stop_local_progress'),
+    path('products/local-progress/resume/', views.product_resume_local_progress, name='product_resume_local_progress'),
     path('products/create/', views.product_create, name='product_create'),
     path('products/export/', views.product_export, name='product_export'),
     path('products/generate-all/', views.product_generate_all, name='product_generate_all'),
     path('products/batch-delete/', views.product_batch_delete, name='product_batch_delete'),
     path('products/batch-regenerate/', views.product_batch_regenerate, name='product_batch_regenerate'),
+    path('products/backfill-text/', views.product_backfill_text, name='product_backfill_text'),
     path('products/<int:pid>/edit/', views.product_edit, name='product_edit'),
+    path('products/<int:pid>/block-pod-text-model/', views.product_block_pod_text_model, name='product_block_pod_text_model'),
     path('products/<int:pid>/delete/', views.product_delete, name='product_delete'),
     path('products/<int:pid>/regenerate/', views.product_regenerate, name='product_regenerate'),
+
+    # TikTok Listing Profiles
+    path('tiktok-profiles/', views.tiktok_profile_list, name='tiktok_profile_list'),
+    path('tiktok-profiles/create/', views.tiktok_profile_create, name='tiktok_profile_create'),
+    path('tiktok-profiles/<int:pid>/edit/', views.tiktok_profile_edit, name='tiktok_profile_edit'),
+    path('tiktok-profiles/<int:pid>/delete/', views.tiktok_profile_delete, name='tiktok_profile_delete'),
+    path('tiktok-profiles/<int:pid>/copy/', views.tiktok_profile_copy, name='tiktok_profile_copy'),
 
     # Image Assets
     path('image-assets/', views.image_asset_list, name='image_asset_list'),
