@@ -60,6 +60,19 @@ def increment_task_progress(task_or_id, succeeded=True, current_step=''):
         return task
 
 
+def complete_task_if_finished(task_or_id, result_url=''):
+    with transaction.atomic():
+        task = BackgroundTask.objects.select_for_update().get(id=_task_id(task_or_id))
+        if task.status in BackgroundTask.TERMINAL_STATUSES:
+            return task
+        if task.total and task.done_count >= task.total:
+            task.status = BackgroundTask.STATUS_DONE
+            task.result_url = result_url or ''
+            task.completed_at = timezone.now()
+            task.save(update_fields=['status', 'result_url', 'completed_at', 'updated_at'])
+        return task
+
+
 def mark_task_done(task_or_id, result_url=''):
     BackgroundTask.objects.filter(id=_task_id(task_or_id)).exclude(
         status__in=BackgroundTask.TERMINAL_STATUSES

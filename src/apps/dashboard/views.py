@@ -1704,7 +1704,17 @@ def product_create(request):
             total = len(jobs)
             # Step 2: enqueue one batch worker task
             job_file = _save_pod_job_batch(jobs)
-            enqueue_deferred_pod_generation_batch(jobs, job_file)
+            from apps.dashboard.background_tasks import create_background_task
+            from apps.dashboard.models import BackgroundTask
+
+            background_task = create_background_task(
+                task_type=BackgroundTask.TYPE_POD_GENERATION,
+                title=f'POD 生成 {total} 个产品',
+                total=total,
+                created_by=request.user,
+                metadata={'job_file': job_file, 'mode': 'pod'},
+            )
+            enqueue_deferred_pod_generation_batch(jobs, job_file, background_task.id)
             messages.success(request, f'已创建 {total} 个 POD 本地生成任务，完成一条后写入产品库。')
             return redirect('product_list')
         else:
@@ -1732,7 +1742,17 @@ def product_create(request):
             )
             total = len(jobs)
             job_file = _save_generation_job_batch(jobs, prefix='direct')
-            enqueue_deferred_generation_batch(jobs, job_file)
+            from apps.dashboard.background_tasks import create_background_task
+            from apps.dashboard.models import BackgroundTask
+
+            background_task = create_background_task(
+                task_type=BackgroundTask.TYPE_PRODUCT_GENERATION,
+                title=f'Direct 生成 {total} 个产品',
+                total=total,
+                created_by=request.user,
+                metadata={'job_file': job_file, 'mode': 'direct'},
+            )
+            enqueue_deferred_generation_batch(jobs, job_file, background_task.id)
             messages.success(request, f'已创建 {total} 个 Direct 本地生成任务，处理到单条时写入产品库。')
             return redirect('product_list')
 
@@ -1892,10 +1912,22 @@ def product_batch_regenerate(request):
     ids = [int(i) for i in ids if i.isdigit()]
     if ids:
         visible_ids = set(_get_visible_products(request.user).filter(id__in=ids).values_list('id', flat=True))
-        products = list(Product.objects.filter(id__in=visible_ids))
+        products = list(Product.objects.filter(id__in=visible_ids).order_by('id'))
+        background_task = None
+        if products:
+            from apps.dashboard.background_tasks import create_background_task
+            from apps.dashboard.models import BackgroundTask
+
+            background_task = create_background_task(
+                task_type=BackgroundTask.TYPE_PRODUCT_GENERATION,
+                title=f'重新生成 {len(products)} 个产品',
+                total=len(products),
+                created_by=request.user,
+                metadata={'product_ids': [product.id for product in products]},
+            )
         for p in products:
             p.status = 'processing'; p.save()
-            enqueue_product_generation(p.id)
+            enqueue_product_generation(p.id, background_task.id if background_task else None)
         messages.success(request, f'已启动 {len(products)} 个产品的重新生成')
     return redirect('product_list')
 
@@ -1926,7 +1958,17 @@ def product_backfill_text(request):
     # 立即标记为"文本补全中"
     Product.objects.filter(id__in=product_ids).update(
         status='text_processing', error_message='文本补全已加入队列')
-    enqueue_text_backfill_batch(product_ids)
+    from apps.dashboard.background_tasks import create_background_task
+    from apps.dashboard.models import BackgroundTask
+
+    background_task = create_background_task(
+        task_type=BackgroundTask.TYPE_TEXT_BACKFILL,
+        title=f'文本补全 {len(product_ids)} 个产品',
+        total=len(product_ids),
+        created_by=request.user,
+        metadata={'product_ids': product_ids},
+    )
+    enqueue_text_backfill_batch(product_ids, background_task.id)
     messages.success(request,
         f'已启动 {len(product_ids)} 个产品文本补全，可在状态筛选中查看进度。')
     return redirect('product_list')
@@ -1934,18 +1976,40 @@ def product_backfill_text(request):
 
 @staff_required
 def product_generate_all(request):
-    products = Product.objects.filter(status__in=['pending'])
+    products = list(Product.objects.filter(status__in=['pending']))
+    background_task = None
+    if products:
+        from apps.dashboard.background_tasks import create_background_task
+        from apps.dashboard.models import BackgroundTask
+
+        background_task = create_background_task(
+            task_type=BackgroundTask.TYPE_PRODUCT_GENERATION,
+            title=f'生成全部 {len(products)} 个产品',
+            total=len(products),
+            created_by=request.user,
+            metadata={'product_ids': [product.id for product in products], 'mode': 'generate_all'},
+        )
     for p in products:
         p.status = 'processing'; p.save()
-        enqueue_product_generation(p.id)
-    messages.success(request, f'已启动 {products.count()} 个产品的生成')
+        enqueue_product_generation(p.id, background_task.id if background_task else None)
+    messages.success(request, f'已启动 {len(products)} 个产品的生成')
     return redirect('product_list')
 
 @staff_required
 def product_regenerate(request, pid):
     p = get_object_or_404(Product, id=pid)
     p.status = 'processing'; p.save()
-    enqueue_product_generation(p.id)
+    from apps.dashboard.background_tasks import create_background_task
+    from apps.dashboard.models import BackgroundTask
+
+    background_task = create_background_task(
+        task_type=BackgroundTask.TYPE_PRODUCT_GENERATION,
+        title=f'重新生成产品 #{p.id}',
+        total=1,
+        created_by=request.user,
+        metadata={'product_ids': [p.id]},
+    )
+    enqueue_product_generation(p.id, background_task.id)
     messages.success(request, '正在后台生成...')
     return redirect('product_list')
 
@@ -2584,28 +2648,44 @@ def _refresh_db_connection():
     close_old_connections()
 
 
-def enqueue_product_generation(product_id):
+def enqueue_product_generation(product_id, background_task_id=None):
+    from apps.dashboard.background_tasks import set_celery_task_id
     from apps.dashboard.tasks import generate_product_task
 
-    return generate_product_task.delay(product_id)
+    result = generate_product_task.delay(product_id, background_task_id)
+    if background_task_id:
+        set_celery_task_id(background_task_id, result.id)
+    return result
 
 
-def enqueue_deferred_generation_batch(jobs, job_file=''):
+def enqueue_deferred_generation_batch(jobs, job_file='', background_task_id=None):
+    from apps.dashboard.background_tasks import set_celery_task_id
     from apps.dashboard.tasks import run_deferred_generation_batch_task
 
-    return run_deferred_generation_batch_task.delay(jobs, job_file)
+    result = run_deferred_generation_batch_task.delay(jobs, job_file, background_task_id)
+    if background_task_id:
+        set_celery_task_id(background_task_id, result.id)
+    return result
 
 
-def enqueue_deferred_pod_generation_batch(jobs, job_file=''):
+def enqueue_deferred_pod_generation_batch(jobs, job_file='', background_task_id=None):
+    from apps.dashboard.background_tasks import set_celery_task_id
     from apps.dashboard.tasks import run_deferred_pod_generation_batch_task
 
-    return run_deferred_pod_generation_batch_task.delay(jobs, job_file)
+    result = run_deferred_pod_generation_batch_task.delay(jobs, job_file, background_task_id)
+    if background_task_id:
+        set_celery_task_id(background_task_id, result.id)
+    return result
 
 
-def enqueue_text_backfill_batch(product_ids):
+def enqueue_text_backfill_batch(product_ids, background_task_id=None):
+    from apps.dashboard.background_tasks import set_celery_task_id
     from apps.dashboard.tasks import run_text_backfill_batch_task
 
-    return run_text_backfill_batch_task.delay(product_ids)
+    result = run_text_backfill_batch_task.delay(product_ids, background_task_id)
+    if background_task_id:
+        set_celery_task_id(background_task_id, result.id)
+    return result
 
 
 def enqueue_pod_text_completion(product_id, base_seed=0):
@@ -2681,16 +2761,31 @@ def _update_generation_job_file(job_file, job_index, status, product_id=None, er
         print(f'Generation job file update failed: {exc}')
 
 
-def _run_deferred_generation_batch(jobs, job_file=''):
+def _run_deferred_generation_batch(jobs, job_file='', background_task_id=None):
+    from apps.dashboard.background_tasks import (
+        increment_task_progress,
+        mark_task_done,
+        mark_task_running,
+        mark_task_stopped,
+    )
+
     if not job_file:
         job_file = _save_generation_job_batch(jobs)
     job_file_key = str(Path(job_file).resolve())
     _ACTIVE_LOCAL_JOB_FILES.add(job_file_key)
+    if background_task_id:
+        mark_task_running(background_task_id, current_step='任务已开始')
+    stopped = False
+    success_count = 0
+    failed_count = 0
     try:
         total = len(jobs)
         for idx, job in enumerate(jobs, start=1):
             if _local_generation_stop_requested(job_file):
                 _update_generation_job_file(job_file, job.get('job_index'), 'stopped')
+                stopped = True
+                if background_task_id:
+                    mark_task_stopped(background_task_id)
                 continue
             product_id = None
             try:
@@ -2701,6 +2796,13 @@ def _run_deferred_generation_batch(jobs, job_file=''):
                 else:
                     raise ValueError(f'Unknown generation job type: {job.get("job_type")}')
                 _update_generation_job_file(job_file, job.get('job_index'), 'completed', product_id=product_id)
+                success_count += 1
+                if background_task_id:
+                    increment_task_progress(
+                        background_task_id,
+                        succeeded=True,
+                        current_step=f'已完成 {success_count}/{total}',
+                    )
                 print(f'Generation deferred batch progress: {idx}/{total} product_id={product_id} done')
             except Exception as e:
                 _refresh_db_connection()
@@ -2708,7 +2810,16 @@ def _run_deferred_generation_batch(jobs, job_file=''):
                     job_file, job.get('job_index'), 'failed',
                     product_id=product_id, error=str(e),
                 )
+                failed_count += 1
+                if background_task_id:
+                    increment_task_progress(
+                        background_task_id,
+                        succeeded=False,
+                        current_step=f'完成 {success_count}，失败 {failed_count}/{total}: {str(e)[:120]}',
+                    )
                 print(f'Generation deferred batch progress: {idx}/{total} failed: {e}')
+        if background_task_id and not stopped:
+            mark_task_done(background_task_id, result_url='/products/')
     finally:
         _ACTIVE_LOCAL_JOB_FILES.discard(job_file_key)
 
@@ -2746,12 +2857,21 @@ def _run_single_text_backfill(product_id):
     return False
 
 
-def _run_text_backfill_batch(product_ids, max_workers=None):
+def _run_text_backfill_batch(product_ids, max_workers=None, background_task_id=None):
     """后台补全文本（不调用 ComfyUI）"""
+    from apps.dashboard.background_tasks import (
+        increment_task_progress,
+        mark_task_done,
+        mark_task_running,
+    )
+
     _ensure_project_root_on_path()
     _refresh_db_connection()
     success = 0
     failed = 0
+    total = len(product_ids)
+    if background_task_id:
+        mark_task_running(background_task_id, current_step='任务已开始')
     if max_workers is None:
         max_workers = max(1, min(int(getattr(settings, 'TEXT_BACKFILL_CONCURRENCY', 4)), 8))
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
@@ -2772,10 +2892,24 @@ def _run_text_backfill_batch(product_ids, max_workers=None):
                 ok = False
             if ok:
                 success += 1
+                if background_task_id:
+                    increment_task_progress(
+                        background_task_id,
+                        succeeded=True,
+                        current_step=f'已完成 {success}/{total}',
+                    )
             else:
                 failed += 1
+                if background_task_id:
+                    increment_task_progress(
+                        background_task_id,
+                        succeeded=False,
+                        current_step=f'完成 {success}，失败 {failed}/{total}',
+                    )
             if (success + failed) % 5 == 0:
                 print(f'  Text backfill progress: {success+failed}/{len(product_ids)}')
+    if background_task_id:
+        mark_task_done(background_task_id, result_url='/products/')
     print(f'Text backfill completed: success={success} failed={failed}')
 
 
@@ -2896,27 +3030,58 @@ def _update_pod_job_file(job_file, job_index, status, product_id=None, error='')
         print(f'POD job file update failed: {exc}')
 
 
-def _run_deferred_pod_generation_batch(jobs, job_file=''):
+def _run_deferred_pod_generation_batch(jobs, job_file='', background_task_id=None):
+    from apps.dashboard.background_tasks import (
+        increment_task_progress,
+        mark_task_done,
+        mark_task_running,
+        mark_task_stopped,
+    )
+
     jobs = _prepare_pod_jobs_for_execution(jobs)
     if not job_file:
         job_file = _save_pod_job_batch(jobs)
     job_file_key = str(Path(job_file).resolve())
     _ACTIVE_LOCAL_JOB_FILES.add(job_file_key)
+    if background_task_id:
+        mark_task_running(background_task_id, current_step='任务已开始')
+    stopped = False
+    success_count = 0
+    failed_count = 0
     try:
         total = len(jobs)
         for idx, job in enumerate(jobs, start=1):
             if _local_generation_stop_requested(job_file):
                 _update_pod_job_file(job_file, job.get('job_index'), 'stopped')
+                stopped = True
+                if background_task_id:
+                    mark_task_stopped(background_task_id)
                 continue
             try:
                 _update_pod_job_file(job_file, job.get('job_index'), 'running')
                 product_id = _run_deferred_pod_generation(job)
                 _update_pod_job_file(job_file, job.get('job_index'), 'completed', product_id=product_id)
+                success_count += 1
+                if background_task_id:
+                    increment_task_progress(
+                        background_task_id,
+                        succeeded=True,
+                        current_step=f'已完成 {success_count}/{total}',
+                    )
                 print(f'POD deferred batch progress: {idx}/{total} product_id={product_id} done')
             except Exception as e:
                 _refresh_db_connection()
                 _update_pod_job_file(job_file, job.get('job_index'), 'failed', error=str(e))
+                failed_count += 1
+                if background_task_id:
+                    increment_task_progress(
+                        background_task_id,
+                        succeeded=False,
+                        current_step=f'完成 {success_count}，失败 {failed_count}/{total}: {str(e)[:120]}',
+                    )
                 print(f'POD deferred batch progress: {idx}/{total} failed: {e}')
+        if background_task_id and not stopped:
+            mark_task_done(background_task_id, result_url='/products/')
     finally:
         _ACTIVE_LOCAL_JOB_FILES.discard(job_file_key)
 
@@ -3486,7 +3651,17 @@ def image_asset_create_products(request):
         user_id=request.user.id if request.user.is_authenticated else None,
     )
     job_file = _save_generation_job_batch(jobs, prefix='source_image')
-    enqueue_deferred_generation_batch(jobs, job_file)
+    from apps.dashboard.background_tasks import create_background_task
+    from apps.dashboard.models import BackgroundTask
+
+    background_task = create_background_task(
+        task_type=BackgroundTask.TYPE_PRODUCT_GENERATION,
+        title=f'素材图生成 {len(jobs)} 个产品',
+        total=len(jobs),
+        created_by=request.user,
+        metadata={'job_file': job_file, 'mode': 'source_image'},
+    )
+    enqueue_deferred_generation_batch(jobs, job_file, background_task.id)
 
     messages.success(request, f'已创建 {len(jobs)} 个素材图本地生成任务，跳过 {skipped} 个已生成素材。')
     return redirect('product_list')

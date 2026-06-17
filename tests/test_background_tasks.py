@@ -1,5 +1,6 @@
 from django.contrib.auth.models import User
 from django.test import TestCase
+from unittest.mock import patch
 
 
 class TestBackgroundTaskModel(TestCase):
@@ -366,3 +367,53 @@ class TestBackgroundTaskViews(TestCase):
         self.assertEqual(payload['task']['id'], task.id)
         self.assertEqual(payload['task']['percent'], 50)
         self.assertEqual(payload['task']['current_step'], '正在生成第 3 个产品')
+
+
+class TestProductGenerationBackgroundProgress(TestCase):
+    def test_deferred_generation_batch_updates_background_task_progress(self):
+        from apps.dashboard.models import BackgroundTask
+        import apps.dashboard.views as views
+
+        task = BackgroundTask.objects.create(
+            task_type=BackgroundTask.TYPE_PRODUCT_GENERATION,
+            title='Direct 生成',
+            total=2,
+        )
+        jobs = [
+            {'job_index': 1, 'job_type': 'direct'},
+            {'job_index': 2, 'job_type': 'direct'},
+        ]
+
+        with patch('apps.dashboard.views._run_deferred_direct_generation', side_effect=[101, 102]), \
+             patch('apps.dashboard.views._update_generation_job_file'):
+            views._run_deferred_generation_batch(jobs, job_file='', background_task_id=task.id)
+
+        task.refresh_from_db()
+        self.assertEqual(task.status, BackgroundTask.STATUS_DONE)
+        self.assertEqual(task.completed, 2)
+        self.assertEqual(task.failed_count, 0)
+        self.assertEqual(task.percent, 100)
+
+    def test_deferred_generation_batch_counts_failed_items(self):
+        from apps.dashboard.models import BackgroundTask
+        import apps.dashboard.views as views
+
+        task = BackgroundTask.objects.create(
+            task_type=BackgroundTask.TYPE_PRODUCT_GENERATION,
+            title='Direct 生成',
+            total=2,
+        )
+        jobs = [
+            {'job_index': 1, 'job_type': 'direct'},
+            {'job_index': 2, 'job_type': 'direct'},
+        ]
+
+        with patch('apps.dashboard.views._run_deferred_direct_generation', side_effect=[101, RuntimeError('bad image')]), \
+             patch('apps.dashboard.views._update_generation_job_file'):
+            views._run_deferred_generation_batch(jobs, job_file='', background_task_id=task.id)
+
+        task.refresh_from_db()
+        self.assertEqual(task.status, BackgroundTask.STATUS_DONE)
+        self.assertEqual(task.completed, 1)
+        self.assertEqual(task.failed_count, 1)
+        self.assertIn('完成 1', task.current_step)

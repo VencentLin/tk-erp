@@ -3,9 +3,11 @@ from django.core.files.base import ContentFile
 from django.test import TestCase
 from unittest.mock import call, patch
 
-from apps.categories.models import PromptPreset
+from apps.categories.models import PrintDesignPreset, PromptPreset
 from apps.core.models import Country
+from apps.dashboard.models import BackgroundTask
 from apps.products.models import ImageAsset, Product, ProductSKU
+from apps.templates_app.models import TShirtTemplate
 
 
 class TestDeferredProductCreation(TestCase):
@@ -38,7 +40,12 @@ class TestDeferredProductCreation(TestCase):
         jobs = save_jobs.call_args.args[0]
         self.assertEqual(len(jobs), 3)
         self.assertEqual({job['job_type'] for job in jobs}, {'direct'})
-        enqueue_batch.assert_called_once_with(jobs, 'jobs.json')
+        task = BackgroundTask.objects.get()
+        self.assertEqual(task.task_type, BackgroundTask.TYPE_PRODUCT_GENERATION)
+        self.assertEqual(task.total, 3)
+        self.assertEqual(task.created_by, self.user)
+        self.assertEqual(task.metadata['job_file'], 'jobs.json')
+        enqueue_batch.assert_called_once_with(jobs, 'jobs.json', task.id)
 
     def test_source_image_create_queues_local_jobs_without_creating_products(self):
         asset = ImageAsset.objects.create(
@@ -61,7 +68,55 @@ class TestDeferredProductCreation(TestCase):
         jobs = save_jobs.call_args.args[0]
         self.assertEqual(len(jobs), 1)
         self.assertEqual(jobs[0]['job_type'], 'source_image')
-        enqueue_batch.assert_called_once_with(jobs, 'jobs.json')
+        task = BackgroundTask.objects.get()
+        self.assertEqual(task.task_type, BackgroundTask.TYPE_PRODUCT_GENERATION)
+        self.assertEqual(task.total, 1)
+        self.assertEqual(task.metadata['job_file'], 'jobs.json')
+        enqueue_batch.assert_called_once_with(jobs, 'jobs.json', task.id)
+
+    def test_pod_create_queues_background_task_for_batch_worker(self):
+        template = TShirtTemplate.objects.create(
+            name='POD Template',
+            color='black',
+            is_active=True,
+            is_pod_template=True,
+            print_area_x=10,
+            print_area_y=20,
+            print_area_width=200,
+            print_area_height=220,
+        )
+        print_preset = PrintDesignPreset.objects.create(
+            name='Deferred Print',
+            slug='deferred-print',
+            content='print-ready chest graphic',
+        )
+
+        with patch('apps.dashboard.views.ComfyUIProvider') as provider_cls, \
+             patch('apps.dashboard.views._save_pod_job_batch', return_value='pod.json') as save_jobs, \
+             patch('apps.dashboard.views.enqueue_deferred_pod_generation_batch') as enqueue_batch:
+            provider_cls.return_value.get_available_pod_models.return_value = [
+                {'key': 'sdxl_logo_redmond', 'weight': 1, 'sort_order': 10},
+            ]
+            response = self.client.post('/products/create/', {
+                'mode': 'pod',
+                'country': 'ID',
+                'count': '2',
+                'template': str(template.id),
+                'print_preset_mode': 'manual',
+                'print_preset': [str(print_preset.id)],
+            })
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(Product.objects.count(), 0)
+        self.assertEqual(ProductSKU.objects.count(), 0)
+        jobs = save_jobs.call_args.args[0]
+        self.assertEqual(len(jobs), 2)
+        task = BackgroundTask.objects.get()
+        self.assertEqual(task.task_type, BackgroundTask.TYPE_POD_GENERATION)
+        self.assertEqual(task.total, 2)
+        self.assertEqual(task.created_by, self.user)
+        self.assertEqual(task.metadata['job_file'], 'pod.json')
+        enqueue_batch.assert_called_once_with(jobs, 'pod.json', task.id)
 
     def test_backfill_text_accepts_completed_products_with_missing_title(self):
         product = Product.objects.create(
@@ -79,7 +134,10 @@ class TestDeferredProductCreation(TestCase):
         self.assertEqual(response.status_code, 302)
         product.refresh_from_db()
         self.assertEqual(product.status, 'text_processing')
-        enqueue_batch.assert_called_once_with([product.id])
+        task = BackgroundTask.objects.get()
+        self.assertEqual(task.task_type, BackgroundTask.TYPE_TEXT_BACKFILL)
+        self.assertEqual(task.total, 1)
+        enqueue_batch.assert_called_once_with([product.id], task.id)
 
     def test_backfill_text_ignores_products_with_title_even_without_description(self):
         product = Product.objects.create(
@@ -113,7 +171,9 @@ class TestDeferredProductCreation(TestCase):
         self.assertEqual(response.status_code, 302)
         product.refresh_from_db()
         self.assertEqual(product.status, 'processing')
-        enqueue_generation.assert_called_once_with(product.id)
+        task = BackgroundTask.objects.get()
+        self.assertEqual(task.total, 1)
+        enqueue_generation.assert_called_once_with(product.id, task.id)
 
     def test_product_batch_regenerate_queues_celery_generation_tasks(self):
         first = Product.objects.create(
@@ -135,9 +195,11 @@ class TestDeferredProductCreation(TestCase):
             })
 
         self.assertEqual(response.status_code, 302)
+        task = BackgroundTask.objects.get()
+        self.assertEqual(task.total, 2)
         self.assertEqual(
-            [call.args[0] for call in enqueue_generation.call_args_list],
-            [first.id, second.id],
+            [call.args for call in enqueue_generation.call_args_list],
+            [(first.id, task.id), (second.id, task.id)],
         )
 
     def test_product_generate_all_queues_celery_generation_tasks(self):
@@ -160,7 +222,9 @@ class TestDeferredProductCreation(TestCase):
         self.assertEqual(response.status_code, 302)
         pending.refresh_from_db()
         self.assertEqual(pending.status, 'processing')
-        enqueue_generation.assert_called_once_with(pending.id)
+        task = BackgroundTask.objects.get()
+        self.assertEqual(task.total, 1)
+        enqueue_generation.assert_called_once_with(pending.id, task.id)
 
 
 class TestTextCompletionState(TestCase):
@@ -271,6 +335,88 @@ class TestDashboardCeleryTasks(TestCase):
         preset_generation.assert_called_once_with(product.id)
         generate_v2.assert_not_called()
 
+    def test_generate_product_task_updates_background_task_progress(self):
+        from apps.dashboard.tasks import generate_product_task
+
+        product = Product.objects.create(
+            country=self.country,
+            generation_mode='direct',
+            status='processing',
+        )
+        task = BackgroundTask.objects.create(
+            task_type=BackgroundTask.TYPE_PRODUCT_GENERATION,
+            title='重新生成产品',
+            total=1,
+        )
+
+        with patch('apps.dashboard.views._run_generation_v2'):
+            result = generate_product_task.run(product.id, task.id)
+
+        self.assertEqual(result, product.id)
+        task.refresh_from_db()
+        self.assertEqual(task.status, BackgroundTask.STATUS_DONE)
+        self.assertEqual(task.completed, 1)
+        self.assertEqual(task.failed_count, 0)
+        self.assertEqual(task.result_url, '/products/')
+
+    def test_generate_product_task_keeps_shared_background_task_running_until_all_finish(self):
+        from apps.dashboard.tasks import generate_product_task
+
+        first = Product.objects.create(
+            country=self.country,
+            generation_mode='direct',
+            status='processing',
+        )
+        second = Product.objects.create(
+            country=self.country,
+            generation_mode='direct',
+            status='processing',
+        )
+        task = BackgroundTask.objects.create(
+            task_type=BackgroundTask.TYPE_PRODUCT_GENERATION,
+            title='批量重新生成',
+            total=2,
+        )
+
+        with patch('apps.dashboard.views._run_generation_v2'):
+            generate_product_task.run(first.id, task.id)
+
+        task.refresh_from_db()
+        self.assertEqual(task.status, BackgroundTask.STATUS_RUNNING)
+        self.assertEqual(task.completed, 1)
+        self.assertIsNone(task.completed_at)
+
+        with patch('apps.dashboard.views._run_generation_v2'):
+            generate_product_task.run(second.id, task.id)
+
+        task.refresh_from_db()
+        self.assertEqual(task.status, BackgroundTask.STATUS_DONE)
+        self.assertEqual(task.completed, 2)
+        self.assertEqual(task.result_url, '/products/')
+
+    def test_generate_product_task_does_not_terminal_shared_background_task_on_one_exception(self):
+        from apps.dashboard.tasks import generate_product_task
+
+        product = Product.objects.create(
+            country=self.country,
+            generation_mode='direct',
+            status='processing',
+        )
+        task = BackgroundTask.objects.create(
+            task_type=BackgroundTask.TYPE_PRODUCT_GENERATION,
+            title='批量重新生成',
+            total=2,
+        )
+
+        with patch('apps.dashboard.views._run_generation_v2', side_effect=RuntimeError('boom')):
+            with self.assertRaises(RuntimeError):
+                generate_product_task.run(product.id, task.id)
+
+        task.refresh_from_db()
+        self.assertEqual(task.status, BackgroundTask.STATUS_RUNNING)
+        self.assertEqual(task.completed, 0)
+        self.assertEqual(task.failed_count, 1)
+
     def test_generation_batch_tasks_call_existing_runners(self):
         from apps.dashboard.tasks import (
             complete_pod_text_task,
@@ -290,7 +436,7 @@ class TestDashboardCeleryTasks(TestCase):
             self.assertEqual(run_text_backfill_batch_task.run([12, 13]), 2)
             self.assertEqual(complete_pod_text_task.run(99, 1000), 99)
 
-        direct_batch.assert_called_once_with(jobs, 'direct.json')
-        pod_batch.assert_called_once_with(jobs, 'pod.json')
-        text_batch.assert_called_once_with([12, 13])
+        direct_batch.assert_called_once_with(jobs, 'direct.json', background_task_id=None)
+        pod_batch.assert_called_once_with(jobs, 'pod.json', background_task_id=None)
+        text_batch.assert_called_once_with([12, 13], background_task_id=None)
         pod_text.assert_called_once_with(99, 1000)
