@@ -309,7 +309,12 @@ class TestBackgroundTaskViews(TestCase):
     def test_result_url_filters_unsafe_javascript_links(self):
         from apps.dashboard.models import BackgroundTask
 
-        for result_url in ['javascript:alert(1)', '//evil.example/download']:
+        for result_url in [
+            'javascript:alert(1)',
+            '//evil.example/download',
+            r'/\evil.example/download',
+            r'/\\evil.example/download',
+        ]:
             with self.subTest(result_url=result_url):
                 task = BackgroundTask.objects.create(
                     task_type=BackgroundTask.TYPE_TIKTOK_EXPORT,
@@ -324,6 +329,23 @@ class TestBackgroundTaskViews(TestCase):
 
                 self.assertEqual(response.status_code, 200)
                 self.assertEqual(response.json()['task']['result_url'], '')
+
+    def test_result_url_allows_internal_links(self):
+        from apps.dashboard.models import BackgroundTask
+
+        task = BackgroundTask.objects.create(
+            task_type=BackgroundTask.TYPE_PRODUCT_GENERATION,
+            status=BackgroundTask.STATUS_DONE,
+            title='Safe result',
+            total=1,
+            completed=1,
+            result_url='/products/',
+        )
+
+        response = self.client.get(f'/tasks/{task.id}/status/')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['task']['result_url'], '/products/')
 
     def test_task_detail_status_api_returns_single_task(self):
         from apps.dashboard.models import BackgroundTask

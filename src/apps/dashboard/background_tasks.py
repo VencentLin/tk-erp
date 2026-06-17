@@ -101,10 +101,8 @@ def _task_detail_url(task):
 
 def _safe_result_url(value):
     value = value or ''
-    if not value:
+    if not value or '\\' in value:
         return ''
-    if value.startswith('/') and not value.startswith('//'):
-        return value
     if url_has_allowed_host_and_scheme(value, allowed_hosts=set(), require_https=False):
         return value
     return ''
