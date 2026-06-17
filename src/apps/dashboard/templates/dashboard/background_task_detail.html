@@ -81,7 +81,9 @@
 
     function setText(selector, value) {
         const element = root.querySelector(selector);
-        if (element) element.textContent = value || '-';
+        if (element) {
+            element.textContent = (value === null || value === undefined || value === '') ? '-' : value;
+        }
     }
 
     function updateTask(task) {

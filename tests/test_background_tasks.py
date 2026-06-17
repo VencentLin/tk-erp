@@ -255,6 +255,23 @@ class TestBackgroundTaskViews(TestCase):
         self.assertEqual(payload['tasks'][0]['title'], '文本补全')
         self.assertIn('detail_url', payload['tasks'][0])
 
+    def test_task_center_status_api_uses_bounded_query_count_for_stats(self):
+        from apps.dashboard.models import BackgroundTask
+
+        for index in range(6):
+            BackgroundTask.objects.create(
+                task_type=BackgroundTask.TYPE_PRODUCT_GENERATION,
+                status=BackgroundTask.STATUS_RUNNING if index % 2 else BackgroundTask.STATUS_DONE,
+                title=f'Task {index}',
+                total=1,
+                completed=1,
+            )
+
+        with self.assertNumQueries(4):
+            response = self.client.get('/tasks/status/')
+
+        self.assertEqual(response.status_code, 200)
+
     def test_task_detail_page_renders_realtime_shell(self):
         from apps.dashboard.models import BackgroundTask
 
@@ -273,6 +290,40 @@ class TestBackgroundTaskViews(TestCase):
         self.assertContains(response, 'data-task-detail')
         self.assertContains(response, f'/tasks/{task.id}/status/')
         self.assertNotContains(response, 'http-equiv="refresh"')
+
+    def test_task_detail_page_preserves_zero_values_during_polling(self):
+        from apps.dashboard.models import BackgroundTask
+
+        task = BackgroundTask.objects.create(
+            task_type=BackgroundTask.TYPE_TEXT_BACKFILL,
+            status=BackgroundTask.STATUS_RUNNING,
+            title='Zero value task',
+        )
+
+        response = self.client.get(f'/tasks/{task.id}/')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'value === null || value === undefined || value ===')
+        self.assertNotContains(response, 'value ||')
+
+    def test_result_url_filters_unsafe_javascript_links(self):
+        from apps.dashboard.models import BackgroundTask
+
+        for result_url in ['javascript:alert(1)', '//evil.example/download']:
+            with self.subTest(result_url=result_url):
+                task = BackgroundTask.objects.create(
+                    task_type=BackgroundTask.TYPE_TIKTOK_EXPORT,
+                    status=BackgroundTask.STATUS_DONE,
+                    title='Unsafe result',
+                    total=1,
+                    completed=1,
+                    result_url=result_url,
+                )
+
+                response = self.client.get(f'/tasks/{task.id}/status/')
+
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json()['task']['result_url'], '')
 
     def test_task_detail_status_api_returns_single_task(self):
         from apps.dashboard.models import BackgroundTask

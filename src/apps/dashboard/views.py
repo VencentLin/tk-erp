@@ -12,7 +12,7 @@ from django.contrib.auth.decorators import login_required, user_passes_test
 from django.contrib import messages
 from django.http import HttpResponse, JsonResponse
 from django.contrib.auth.models import User
-from django.db.models import F, Q
+from django.db.models import Count, F, Q
 from django.db import close_old_connections
 from django.core.paginator import Paginator
 from django.conf import settings
@@ -1444,15 +1444,14 @@ def _background_task_queryset():
 
 
 def _background_task_stats(tasks_qs):
+    rows = tasks_qs.order_by().values('status').annotate(count=Count('id'))
+    counts = {row['status']: row['count'] for row in rows}
     return {
-        'total': tasks_qs.count(),
-        'active': tasks_qs.filter(status__in=[
-            BackgroundTask.STATUS_PENDING,
-            BackgroundTask.STATUS_RUNNING,
-        ]).count(),
-        'done': tasks_qs.filter(status=BackgroundTask.STATUS_DONE).count(),
-        'failed': tasks_qs.filter(status=BackgroundTask.STATUS_FAILED).count(),
-        'stopped': tasks_qs.filter(status=BackgroundTask.STATUS_STOPPED).count(),
+        'total': sum(counts.values()),
+        'active': counts.get(BackgroundTask.STATUS_PENDING, 0) + counts.get(BackgroundTask.STATUS_RUNNING, 0),
+        'done': counts.get(BackgroundTask.STATUS_DONE, 0),
+        'failed': counts.get(BackgroundTask.STATUS_FAILED, 0),
+        'stopped': counts.get(BackgroundTask.STATUS_STOPPED, 0),
     }
 
 

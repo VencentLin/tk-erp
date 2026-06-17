@@ -1,5 +1,6 @@
 from django.db import transaction
 from django.urls import NoReverseMatch, reverse
+from django.utils.http import url_has_allowed_host_and_scheme
 from django.utils import timezone
 
 from .models import BackgroundTask
@@ -98,6 +99,17 @@ def _task_detail_url(task):
         return f'/tasks/{task.id}/'
 
 
+def _safe_result_url(value):
+    value = value or ''
+    if not value:
+        return ''
+    if value.startswith('/') and not value.startswith('//'):
+        return value
+    if url_has_allowed_host_and_scheme(value, allowed_hosts=set(), require_https=False):
+        return value
+    return ''
+
+
 def serialize_background_task(task):
     return {
         'id': task.id,
@@ -116,7 +128,7 @@ def serialize_background_task(task):
         'current_step': task.current_step,
         'error_message': task.error_message,
         'metadata': task.metadata or {},
-        'result_url': task.result_url,
+        'result_url': _safe_result_url(task.result_url),
         'detail_url': _task_detail_url(task),
         'created_by': task.created_by.get_username() if task.created_by else '',
         'created_at': task.created_at.strftime('%Y-%m-%d %H:%M:%S') if task.created_at else '',
