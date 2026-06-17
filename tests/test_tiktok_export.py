@@ -1,5 +1,6 @@
 """TikTok XLSX Export tests"""
 import io
+from pathlib import Path
 import pytest
 from unittest.mock import patch
 from openpyxl import load_workbook
@@ -648,6 +649,12 @@ class TestTikTokExportSelection(TestCase):
         self.assertEqual(job.status, TikTokExportJob.STATUS_PENDING)
         self.assertEqual(response['Location'], '/exports/tiktok/')
         mocked.assert_called_once()
+        from apps.dashboard.models import BackgroundTask
+
+        background_task = BackgroundTask.objects.get(task_type=BackgroundTask.TYPE_TIKTOK_EXPORT)
+        self.assertEqual(background_task.total, len(job.product_ids))
+        self.assertEqual(background_task.metadata['tiktok_export_job_id'], job.id)
+        self.assertEqual(background_task.created_by, self.user)
 
         already_exported.refresh_from_db()
         first.refresh_from_db()
@@ -735,7 +742,16 @@ class TestTikTokExportSelection(TestCase):
         self.assertContains(response, f'tiktok_export_ID_{pending.created_at:%Y%m%d_%H%M%S}.xlsx')
         self.assertContains(response, done.output_filename)
         self.assertContains(response, f'/exports/tiktok/{done.id}/download/')
-        self.assertContains(response, 'http-equiv="refresh"')
+        self.assertNotContains(response, 'http-equiv="refresh"')
+        self.assertContains(response, '/tasks/status/')
+        self.assertContains(response, '后台任务')
+
+    def test_tiktok_export_job_list_uses_fetch_progress_not_meta_refresh(self):
+        template = Path('src/apps/dashboard/templates/dashboard/tiktok_export_job_list.html').read_text(encoding='utf-8')
+
+        self.assertNotIn('http-equiv="refresh"', template)
+        self.assertIn('fetch(', template)
+        self.assertIn("{% url 'background_task_status' %}", template)
 
     def test_legacy_export_job_detail_url_is_removed(self):
         job = TikTokExportJob.objects.create(
@@ -793,6 +809,8 @@ class TestTikTokExportJobProcessing(TestCase):
         return product
 
     def test_process_tiktok_export_job_generates_xlsx_and_marks_ready_variant_used(self):
+        from apps.dashboard.background_tasks import create_background_task
+        from apps.dashboard.models import BackgroundTask
         from apps.export_app.tiktok_export_jobs import process_tiktok_export_job_now
 
         product = self._product()
@@ -806,15 +824,25 @@ class TestTikTokExportJobProcessing(TestCase):
             status=TikTokExportJob.STATUS_PENDING,
             filename_prefix='tiktok_export_ID',
         )
+        background_task = create_background_task(
+            task_type=BackgroundTask.TYPE_TIKTOK_EXPORT,
+            title='TikTok 导出 1 个产品',
+            total=len(job.product_ids),
+            metadata={'tiktok_export_job_id': job.id, 'product_ids': job.product_ids},
+        )
 
         with patch('apps.export_app.tiktok_export_jobs.enqueue_tiktok_variant_refresh') as mocked_refresh:
-            process_tiktok_export_job_now(job.id)
+            process_tiktok_export_job_now(job.id, background_task_id=background_task.id)
 
         job.refresh_from_db()
+        background_task.refresh_from_db()
         product.refresh_from_db()
         variant.refresh_from_db()
         self.profile.refresh_from_db()
         self.assertEqual(job.status, TikTokExportJob.STATUS_DONE)
+        self.assertEqual(background_task.status, BackgroundTask.STATUS_DONE)
+        self.assertEqual(background_task.completed, len(job.product_ids))
+        self.assertIn(f'/exports/tiktok/{job.id}/download/', background_task.result_url)
         self.assertTrue(bytes(job.output).startswith(b'PK'))
         self.assertEqual(product.tiktok_export_count, 1)
         self.assertEqual(variant.status, TikTokImageVariantSet.STATUS_USED)
