@@ -142,7 +142,7 @@ def get_tiktok_template_form_options(category=None):
 def _resolve_profile(product):
     """按 product.template + product.country 精确匹配绑定关系，无绑定时报错（不回退）"""
     if not product.template_id:
-        raise ValueError(f'Product #{product.id} has no T-shirt template.')
+        raise ValueError(f'产品 #{product.id} 没有绑定 T 恤模板。')
 
     binding = (
         TShirtTemplateTikTokProfile.objects
@@ -161,8 +161,7 @@ def _resolve_profile(product):
     country_name = product.country.name if product.country else 'unknown'
     template_name = product.template.name if product.template else 'unknown'
     raise ValueError(
-        f'Missing TikTok profile binding for template "{template_name}" '
-        f'and country "{country_name}".'
+        f'缺少 TikTok 上架配置绑定: 模板 "{template_name}", 国家 "{country_name}"。'
     )
 
 
@@ -207,7 +206,7 @@ def export_products_tiktok_xlsx(product_ids) -> bytes:
                     .select_related('template', 'country'))
 
     if not products:
-        raise ValueError('No products selected for export.')
+        raise ValueError('没有选择要导出的产品。')
 
     # 同国家验证：TikTok 导出仅允许同一国家的产品
     country_ids = set(p.country_id for p in products)
@@ -221,7 +220,7 @@ def export_products_tiktok_xlsx(product_ids) -> bytes:
     missing = [p.id for p in products if not _get_main_image_url(p)]
     if missing:
         raise ValueError(
-            f'Products {", ".join(str(i) for i in missing)} have no main image. '
+            f'产品 {", ".join(str(i) for i in missing)} 没有主图。'
         )
 
     wb = _load_template_workbook()
@@ -241,7 +240,7 @@ def export_products_tiktok_xlsx(product_ids) -> bytes:
         profile = _resolve_profile(product)
         if profile is None:
             raise ValueError(
-                'No TikTok listing profile available. '
+                '没有可用的 TikTok 上架配置。'
             )
 
         sizes = profile.size_list

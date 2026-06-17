@@ -85,7 +85,7 @@ def process_tiktok_export_job_now(job_id):
         variant = _current_ready_variant(profile)
         if profile.image_variant_needs_refresh and not variant:
             raise ValueError(
-                f'TikTok image variants for profile "{profile.name}" need refresh before export.'
+                f'TikTok 上架配置 "{profile.name}" 的图片变体需要刷新后才能导出。'
             )
         data = export_products_tiktok_xlsx(job.product_ids)
         timestamp = datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
@@ -95,7 +95,7 @@ def process_tiktok_export_job_now(job_id):
         if variant:
             mark_variant_set_used(variant, export_job_id=job.id)
         profile.image_variant_needs_refresh = True
-        profile.image_variant_error = 'Next image variant refresh is queued after export.'
+        profile.image_variant_error = '下一轮图片变体刷新已排队。'
         profile.save(update_fields=['image_variant_needs_refresh', 'image_variant_error', 'updated_at'])
 
         job.status = TikTokExportJob.STATUS_REFRESHING_NEXT

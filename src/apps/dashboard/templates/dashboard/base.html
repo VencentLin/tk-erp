@@ -86,7 +86,7 @@
         <a href="{% url 'country_list' %}" class="nav-link {% if 'country' in request.resolver_match.url_name %}active{% endif %}">
             <i class="bi bi-building"></i> <span>店铺管理</span>
         </a>
-        <a href="{% url 'template_list' %}" class="nav-link {% if 'template' in request.resolver_match.url_name or 'tiktok_profile' in request.resolver_match.url_name %}active{% endif %}">
+        <a href="{% url 'template_list' %}" class="nav-link {% if 'template' in request.resolver_match.url_name %}active{% endif %}">
             <i class="bi bi-grid"></i> <span>T恤模板</span>
         </a>
         <a href="{% url 'tiktok_profile_list' %}" class="nav-link px-4 {% if 'tiktok_profile' in request.resolver_match.url_name %}active{% endif %}" style="font-size:13px">

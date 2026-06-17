@@ -1946,7 +1946,7 @@ def tiktok_export_job_download(request, job_id):
     from apps.export_app.models import TikTokExportJob
     job = get_object_or_404(TikTokExportJob, id=job_id)
     if not job.can_download:
-        messages.error(request, 'TikTok export is not ready for download.')
+        messages.error(request, 'TikTok 导出文件还没准备好，暂时不能下载。')
         return redirect('tiktok_export_job_status', job_id=job.id)
     return HttpResponse(
         bytes(job.output),
@@ -1985,7 +1985,7 @@ def _tiktok_profile_form_context(profile, is_create):
 @staff_required
 def tiktok_profile_create(request):
     if request.method == 'POST':
-        p = TikTokListingProfile.objects.create(name=request.POST.get('name', 'New Profile'))
+        p = TikTokListingProfile.objects.create(name=request.POST.get('name', '新建配置'))
         _save_tiktok_profile_from_post(p, request.POST)
         messages.success(request, f'TikTok 上架配置 "{p.name}" 已创建')
         return redirect('tiktok_profile_list')
@@ -2008,7 +2008,7 @@ def tiktok_profile_refresh_variants(request, pid):
     if request.method == 'POST':
         from apps.export_app.tiktok_image_variants import enqueue_tiktok_image_variant_refresh
         enqueue_tiktok_image_variant_refresh(p.id)
-        messages.success(request, f'TikTok image variant refresh queued for "{p.name}"')
+        messages.success(request, f'已提交图片变体刷新任务: "{p.name}"')
     return redirect('tiktok_profile_list')
 
 
@@ -2018,7 +2018,7 @@ def tiktok_profile_allow_variant_cleanup(request, pid):
     if request.method == 'POST':
         from apps.export_app.tiktok_image_variants import allow_profile_variant_cleanup
         count = allow_profile_variant_cleanup(p.id)
-        messages.success(request, f'{count} TikTok image variant set(s) marked for cleanup.')
+        messages.success(request, f'已标记 {count} 组 TikTok 图片变体等待清理。')
     return redirect('tiktok_profile_list')
 
 @staff_required

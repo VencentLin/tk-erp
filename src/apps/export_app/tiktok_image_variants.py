@@ -65,11 +65,26 @@ def _download_image(url):
 def refresh_tiktok_image_variants(profile_id):
     profile = TikTokListingProfile.objects.get(id=profile_id)
     source_urls = source_image_urls_for_profile(profile)
-    variant = TikTokImageVariantSet.objects.create(
-        profile=profile,
-        status=TikTokImageVariantSet.STATUS_REFRESHING,
-        metadata={'source_urls': source_urls},
+    variant = (
+        TikTokImageVariantSet.objects
+        .filter(profile=profile, status=TikTokImageVariantSet.STATUS_REFRESHING)
+        .order_by('-created_at', '-id')
+        .first()
     )
+    metadata = {
+        'source_urls': source_urls,
+        'started_at': timezone.now().isoformat(),
+    }
+    if variant:
+        variant.metadata = metadata
+        variant.error_message = ''
+        variant.save(update_fields=['metadata', 'error_message', 'updated_at'])
+    else:
+        variant = TikTokImageVariantSet.objects.create(
+            profile=profile,
+            status=TikTokImageVariantSet.STATUS_REFRESHING,
+            metadata=metadata,
+        )
     image_urls = {}
     image_delete_urls = {}
     field_meta = {}
@@ -91,7 +106,10 @@ def refresh_tiktok_image_variants(profile_id):
 
         TikTokImageVariantSet.objects.filter(
             profile=profile,
-            status=TikTokImageVariantSet.STATUS_READY,
+            status__in=[
+                TikTokImageVariantSet.STATUS_READY,
+                TikTokImageVariantSet.STATUS_REFRESHING,
+            ],
         ).exclude(id=variant.id).update(status=TikTokImageVariantSet.STATUS_SUPERSEDED)
         variant.status = TikTokImageVariantSet.STATUS_READY
         variant.image_urls = image_urls
@@ -155,6 +173,41 @@ def allow_profile_variant_cleanup(profile_id):
     ).update(expires_at=now)
 
 
-def enqueue_tiktok_image_variant_refresh(profile_id):
+def mark_tiktok_image_variant_refresh_queued(profile_id):
+    profile = TikTokListingProfile.objects.get(id=profile_id)
+    source_urls = source_image_urls_for_profile(profile)
+    variant = (
+        TikTokImageVariantSet.objects
+        .filter(profile=profile, status=TikTokImageVariantSet.STATUS_REFRESHING)
+        .order_by('-created_at', '-id')
+        .first()
+    )
+    metadata = {
+        'source_urls': source_urls,
+        'queued_at': timezone.now().isoformat(),
+    }
+    if variant:
+        variant.metadata = metadata
+        variant.error_message = ''
+        variant.save(update_fields=['metadata', 'error_message', 'updated_at'])
+    else:
+        variant = TikTokImageVariantSet.objects.create(
+            profile=profile,
+            status=TikTokImageVariantSet.STATUS_REFRESHING,
+            metadata=metadata,
+        )
+
+    profile.image_variant_needs_refresh = True
+    profile.image_variant_error = '图片变体刷新中'
+    profile.save(update_fields=['image_variant_needs_refresh', 'image_variant_error', 'updated_at'])
+    return variant
+
+
+def dispatch_tiktok_image_variant_refresh(profile_id):
     from .tasks import refresh_tiktok_image_variants_task
     refresh_tiktok_image_variants_task.delay(profile_id)
+
+
+def enqueue_tiktok_image_variant_refresh(profile_id):
+    mark_tiktok_image_variant_refresh_queued(profile_id)
+    dispatch_tiktok_image_variant_refresh(profile_id)

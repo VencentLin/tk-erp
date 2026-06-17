@@ -194,7 +194,7 @@ class TestTikTokExport(TestCase):
 
     def test_missing_main_image_raises(self):
         p = Product.objects.create(country=self.country, generation_mode='pod', template=self.template)
-        with pytest.raises(ValueError, match='no main image'):
+        with pytest.raises(ValueError, match='没有主图'):
             export_products_tiktok_xlsx([p.id])
 
     def test_missing_binding_raises(self):
@@ -202,7 +202,7 @@ class TestTikTokExport(TestCase):
         p = self._create_product_with_image('No Binding Test')
         # Remove the binding
         self.binding.delete()
-        with pytest.raises(ValueError, match='Missing TikTok profile binding'):
+        with pytest.raises(ValueError, match='缺少 TikTok 上架配置绑定'):
             export_products_tiktok_xlsx([p.id])
 
     def test_country_specific_price(self):
@@ -499,16 +499,27 @@ class TestTikTokProfileSave(TestCase):
         resp = self.client.get('/tiktok-profiles/')
 
         self.assertEqual(resp.status_code, 200)
-        self.assertContains(resp, 'Variant')
-        self.assertContains(resp, 'Ready')
+        self.assertContains(resp, '图片变体')
+        self.assertContains(resp, '已就绪')
         self.assertContains(resp, f'/tiktok-profiles/{self.profile.id}/refresh-variants/')
 
-    def test_manual_refresh_variants_queues_profile_refresh(self):
-        with patch('apps.export_app.tiktok_image_variants.enqueue_tiktok_image_variant_refresh') as mocked:
-            resp = self.client.post(f'/tiktok-profiles/{self.profile.id}/refresh-variants/')
+    def test_profile_list_only_highlights_tiktok_menu(self):
+        resp = self.client.get('/tiktok-profiles/')
 
-        self.assertEqual(resp.status_code, 302)
+        self.assertEqual(resp.status_code, 200)
+        html = resp.content.decode('utf-8')
+        self.assertNotIn('href="/templates/" class="nav-link active"', html)
+        self.assertIn('href="/tiktok-profiles/" class="nav-link px-4 active"', html)
+
+    def test_manual_refresh_variants_queues_profile_refresh(self):
+        with patch('apps.export_app.tiktok_image_variants.dispatch_tiktok_image_variant_refresh') as mocked:
+            resp = self.client.post(f'/tiktok-profiles/{self.profile.id}/refresh-variants/', follow=True)
+
+        self.assertEqual(resp.status_code, 200)
+        variant = TikTokImageVariantSet.objects.get(profile=self.profile)
+        self.assertEqual(variant.status, TikTokImageVariantSet.STATUS_REFRESHING)
         mocked.assert_called_once_with(self.profile.id)
+        self.assertContains(resp, '刷新中')
 
     def test_allow_variant_cleanup_marks_used_variants_expired(self):
         future = timezone.now() + timezone.timedelta(days=14)
@@ -653,6 +664,20 @@ class TestTikTokExportSelection(TestCase):
         self.assertEqual(response.status_code, 302)
         product.refresh_from_db()
         self.assertEqual(product.tiktok_export_count, 0)
+
+    def test_export_job_status_page_uses_chinese_copy(self):
+        job = TikTokExportJob.objects.create(
+            product_ids=[],
+            status=TikTokExportJob.STATUS_PENDING,
+            filename_prefix='tiktok_export_ID',
+        )
+
+        response = self.client.get(f'/exports/tiktok/{job.id}/')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'TikTok 导出')
+        self.assertContains(response, '等待处理')
+        self.assertContains(response, '导出文件正在生成')
 
 
 class TestTikTokExportJobProcessing(TestCase):

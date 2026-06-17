@@ -74,10 +74,10 @@ class TikTokListingProfile(models.Model):
 
     @property
     def image_variant_status(self):
-        if self.image_variant_needs_refresh:
-            return 'Failed'
         if self.image_variant_sets.filter(status=TikTokImageVariantSet.STATUS_REFRESHING).exists():
             return 'Refreshing'
+        if self.image_variant_needs_refresh:
+            return 'Failed'
         if self.image_variant_sets.filter(status=TikTokImageVariantSet.STATUS_READY).exists():
             return 'Ready'
         return 'Missing'
