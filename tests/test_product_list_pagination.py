@@ -236,3 +236,14 @@ class TestProductListPagination(TestCase):
         progress = context['local_generation_progress']
         self.assertTrue(progress['active'])
         self.assertFalse(progress['can_resume'])
+
+    def test_sidebar_places_background_tasks_below_product_library(self):
+        template = Path('src/apps/dashboard/templates/dashboard/base.html').read_text(encoding='utf-8')
+
+        product_index = template.index("{% url 'product_list' %}")
+        task_index = template.index("{% url 'background_task_list' %}")
+        export_index = template.index("{% url 'tiktok_export_job_list' %}")
+
+        self.assertLess(product_index, task_index)
+        self.assertLess(task_index, export_index)
+        self.assertIn('<span>后台任务</span>', template)

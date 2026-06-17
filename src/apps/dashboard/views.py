@@ -10,13 +10,14 @@ from PIL import Image
 from django.shortcuts import render, redirect, get_object_or_404
 from django.contrib.auth.decorators import login_required, user_passes_test
 from django.contrib import messages
-from django.http import HttpResponse
+from django.http import HttpResponse, JsonResponse
 from django.contrib.auth.models import User
 from django.db.models import F, Q
 from django.db import close_old_connections
 from django.core.paginator import Paginator
 from django.conf import settings
 from django.core.files.base import ContentFile
+from django.views.decorators.http import require_GET
 
 from apps.templates_app.models import TShirtTemplate, TikTokImageVariantSet, TikTokListingProfile
 from apps.products.models import Product, ProductSKU, ImageAsset
@@ -28,6 +29,8 @@ from apps.generation.pod_models import (
 )
 from apps.core.models import Country, Store
 from apps.categories.models import PrintCategory, PromptPreset, PrintDesignPreset, PrintDesign, PODModelBlock
+from apps.dashboard.background_tasks import serialize_background_task
+from apps.dashboard.models import BackgroundTask
 
 
 def _enabled_pod_model_options():
@@ -1429,6 +1432,69 @@ def _update_category_md(category):
     """更新分类 .md 文件"""
     if category.prompt_file:
         _create_category_md(category)
+
+# ============================================================
+# Background Task Center
+# ============================================================
+BACKGROUND_TASK_RECENT_LIMIT = 50
+
+
+def _background_task_queryset():
+    return BackgroundTask.objects.select_related('created_by').order_by('-created_at', '-id')
+
+
+def _background_task_stats(tasks_qs):
+    return {
+        'total': tasks_qs.count(),
+        'active': tasks_qs.filter(status__in=[
+            BackgroundTask.STATUS_PENDING,
+            BackgroundTask.STATUS_RUNNING,
+        ]).count(),
+        'done': tasks_qs.filter(status=BackgroundTask.STATUS_DONE).count(),
+        'failed': tasks_qs.filter(status=BackgroundTask.STATUS_FAILED).count(),
+        'stopped': tasks_qs.filter(status=BackgroundTask.STATUS_STOPPED).count(),
+    }
+
+
+@staff_required
+@require_GET
+def background_task_list(request):
+    tasks_qs = _background_task_queryset()
+    tasks = [serialize_background_task(task) for task in tasks_qs[:BACKGROUND_TASK_RECENT_LIMIT]]
+    return render(request, 'dashboard/background_task_list.html', {
+        'tasks': tasks,
+        'stats': _background_task_stats(tasks_qs),
+    })
+
+
+@staff_required
+@require_GET
+def background_task_detail(request, task_id):
+    task = get_object_or_404(_background_task_queryset(), id=task_id)
+    return render(request, 'dashboard/background_task_detail.html', {
+        'task': serialize_background_task(task),
+    })
+
+
+@staff_required
+@require_GET
+def background_task_status(request):
+    tasks_qs = _background_task_queryset()
+    tasks = [serialize_background_task(task) for task in tasks_qs[:BACKGROUND_TASK_RECENT_LIMIT]]
+    return JsonResponse({
+        'stats': _background_task_stats(tasks_qs),
+        'tasks': tasks,
+    })
+
+
+@staff_required
+@require_GET
+def background_task_detail_status(request, task_id):
+    task = get_object_or_404(_background_task_queryset(), id=task_id)
+    return JsonResponse({
+        'task': serialize_background_task(task),
+    })
+
 
 # ============================================================
 # Product Management (V2 - category-driven)

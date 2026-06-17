@@ -42,6 +42,12 @@ urlpatterns = [
     path('templates/<int:tid>/edit/', views.template_edit, name='template_edit'),
     path('templates/<int:tid>/delete/', views.template_delete, name='template_delete'),
 
+    # Background Tasks
+    path('tasks/', views.background_task_list, name='background_task_list'),
+    path('tasks/status/', views.background_task_status, name='background_task_status'),
+    path('tasks/<int:task_id>/', views.background_task_detail, name='background_task_detail'),
+    path('tasks/<int:task_id>/status/', views.background_task_detail_status, name='background_task_detail_status'),
+
     # Products
     path('products/', views.product_list, name='product_list'),
     path('products/local-progress/clear/', views.product_clear_local_progress, name='product_clear_local_progress'),

@@ -200,3 +200,77 @@ class TestBackgroundTaskHelpers(TestCase):
         payload = serialize_background_task(task)
 
         self.assertEqual(payload['created_by'], 'worker')
+
+
+class TestBackgroundTaskViews(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_superuser('taskadmin', 'taskadmin@test.com', 'test123')
+        self.user.profile.role = 'admin'
+        self.user.profile.save()
+        self.client.force_login(self.user)
+
+    def test_task_center_list_page_renders_realtime_shell(self):
+        from apps.dashboard.models import BackgroundTask
+
+        BackgroundTask.objects.create(
+            task_type=BackgroundTask.TYPE_PRODUCT_GENERATION,
+            status=BackgroundTask.STATUS_RUNNING,
+            title='Direct 生成 2 个产品',
+            total=2,
+        )
+
+        response = self.client.get('/tasks/')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, '后台任务')
+        self.assertContains(response, 'data-task-center')
+        self.assertContains(response, '/tasks/status/')
+        self.assertNotContains(response, 'http-equiv="refresh"')
+
+    def test_task_center_status_api_returns_recent_tasks_and_stats(self):
+        from apps.dashboard.models import BackgroundTask
+
+        BackgroundTask.objects.create(
+            task_type=BackgroundTask.TYPE_PRODUCT_GENERATION,
+            status=BackgroundTask.STATUS_RUNNING,
+            title='Direct 生成',
+            total=2,
+            completed=1,
+        )
+        BackgroundTask.objects.create(
+            task_type=BackgroundTask.TYPE_TEXT_BACKFILL,
+            status=BackgroundTask.STATUS_DONE,
+            title='文本补全',
+            total=1,
+            completed=1,
+        )
+
+        response = self.client.get('/tasks/status/')
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload['stats']['total'], 2)
+        self.assertEqual(payload['stats']['active'], 1)
+        self.assertEqual(payload['stats']['done'], 1)
+        self.assertEqual(payload['tasks'][0]['title'], '文本补全')
+        self.assertIn('detail_url', payload['tasks'][0])
+
+    def test_task_detail_status_api_returns_single_task(self):
+        from apps.dashboard.models import BackgroundTask
+
+        task = BackgroundTask.objects.create(
+            task_type=BackgroundTask.TYPE_POD_GENERATION,
+            status=BackgroundTask.STATUS_RUNNING,
+            title='POD 生成',
+            total=4,
+            completed=2,
+            current_step='正在生成第 3 个产品',
+        )
+
+        response = self.client.get(f'/tasks/{task.id}/status/')
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload['task']['id'], task.id)
+        self.assertEqual(payload['task']['percent'], 50)
+        self.assertEqual(payload['task']['current_step'], '正在生成第 3 个产品')
