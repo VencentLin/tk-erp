@@ -23,6 +23,6 @@ def process_tiktok_export_job(self, job_id):
     from .tiktok_export_jobs import process_tiktok_export_job_now
 
     job = process_tiktok_export_job_now(job_id)
-    if job.status == TikTokExportJob.STATUS_WAITING_FOR_VARIANT:
+    if job and job.status == TikTokExportJob.STATUS_WAITING_FOR_VARIANT:
         raise self.retry(countdown=10)
-    return job.id
+    return job.id if job else None

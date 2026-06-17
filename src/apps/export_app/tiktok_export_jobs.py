@@ -63,7 +63,9 @@ def _current_ready_variant(profile):
 
 
 def process_tiktok_export_job_now(job_id):
-    job = TikTokExportJob.objects.get(id=job_id)
+    job = TikTokExportJob.objects.filter(id=job_id).first()
+    if not job:
+        return None
     if job.status in TikTokExportJob.TERMINAL_STATUSES:
         return job
 

@@ -27,6 +27,53 @@ def source_image_urls_for_profile(profile):
     }
 
 
+def _build_refresh_metadata(
+    source_urls,
+    phase='queued',
+    completed=0,
+    current_field='',
+    current_index=0,
+    field_statuses=None,
+    **extra,
+):
+    total = len(source_urls)
+    metadata = {
+        'source_urls': source_urls,
+        'progress': {
+            'phase': phase,
+            'total': total,
+            'completed': completed,
+            'current_field': current_field,
+            'current_index': current_index,
+            'percent': int(completed * 100 / total) if total else 0,
+            'fields': field_statuses or {field: 'pending' for field in source_urls},
+        },
+    }
+    metadata.update(extra)
+    return metadata
+
+
+def _save_refresh_progress(
+    variant,
+    source_urls,
+    phase,
+    completed,
+    current_field='',
+    current_index=0,
+    field_statuses=None,
+):
+    variant.metadata = _build_refresh_metadata(
+        source_urls,
+        phase=phase,
+        completed=completed,
+        current_field=current_field,
+        current_index=current_index,
+        field_statuses=field_statuses,
+        updated_at=timezone.now().isoformat(),
+    )
+    variant.save(update_fields=['metadata', 'updated_at'])
+
+
 def reencode_image_variant(data, nonce):
     with Image.open(io.BytesIO(data)) as image:
         image.load()
@@ -71,10 +118,13 @@ def refresh_tiktok_image_variants(profile_id):
         .order_by('-created_at', '-id')
         .first()
     )
-    metadata = {
-        'source_urls': source_urls,
-        'started_at': timezone.now().isoformat(),
-    }
+    field_statuses = {field: 'pending' for field in source_urls}
+    metadata = _build_refresh_metadata(
+        source_urls,
+        phase='running',
+        field_statuses=field_statuses,
+        started_at=timezone.now().isoformat(),
+    )
     if variant:
         variant.metadata = metadata
         variant.error_message = ''
@@ -90,7 +140,17 @@ def refresh_tiktok_image_variants(profile_id):
     field_meta = {}
 
     try:
-        for field, source_url in source_urls.items():
+        for index, (field, source_url) in enumerate(source_urls.items(), start=1):
+            field_statuses[field] = 'running'
+            _save_refresh_progress(
+                variant,
+                source_urls,
+                phase='running',
+                completed=len(image_urls),
+                current_field=field,
+                current_index=index,
+                field_statuses=field_statuses,
+            )
             nonce = uuid.uuid4().hex
             source_bytes = _download_image(source_url)
             encoded = reencode_image_variant(source_bytes, nonce)
@@ -103,6 +163,16 @@ def refresh_tiktok_image_variants(profile_id):
                 'hash': encoded['sha256'],
                 'source_url': source_url,
             }
+            field_statuses[field] = 'done'
+            _save_refresh_progress(
+                variant,
+                source_urls,
+                phase='running',
+                completed=len(image_urls),
+                current_field=field,
+                current_index=index,
+                field_statuses=field_statuses,
+            )
 
         TikTokImageVariantSet.objects.filter(
             profile=profile,
@@ -114,7 +184,19 @@ def refresh_tiktok_image_variants(profile_id):
         variant.status = TikTokImageVariantSet.STATUS_READY
         variant.image_urls = image_urls
         variant.image_delete_urls = image_delete_urls
-        variant.metadata = {'fields': field_meta}
+        variant.metadata = {
+            'fields': field_meta,
+            'source_urls': source_urls,
+            'progress': {
+                'phase': 'done',
+                'total': len(source_urls),
+                'completed': len(source_urls),
+                'current_field': '',
+                'current_index': len(source_urls),
+                'percent': 100 if source_urls else 0,
+                'fields': field_statuses,
+            },
+        }
         variant.error_message = ''
         variant.save(update_fields=[
             'status', 'image_urls', 'image_delete_urls', 'metadata', 'error_message', 'updated_at',
@@ -126,7 +208,20 @@ def refresh_tiktok_image_variants(profile_id):
     except Exception as exc:
         variant.status = TikTokImageVariantSet.STATUS_FAILED
         variant.error_message = str(exc)[:1000]
-        variant.save(update_fields=['status', 'error_message', 'updated_at'])
+        metadata = dict(variant.metadata or {})
+        progress = dict(metadata.get('progress') or {})
+        fields = dict(progress.get('fields') or field_statuses)
+        current_field = progress.get('current_field') or ''
+        if current_field:
+            fields[current_field] = 'failed'
+        progress.update({
+            'phase': 'failed',
+            'error': variant.error_message,
+            'fields': fields,
+        })
+        metadata['progress'] = progress
+        variant.metadata = metadata
+        variant.save(update_fields=['status', 'error_message', 'metadata', 'updated_at'])
         profile.image_variant_needs_refresh = True
         profile.image_variant_error = variant.error_message
         profile.save(update_fields=['image_variant_needs_refresh', 'image_variant_error', 'updated_at'])
@@ -182,10 +277,11 @@ def mark_tiktok_image_variant_refresh_queued(profile_id):
         .order_by('-created_at', '-id')
         .first()
     )
-    metadata = {
-        'source_urls': source_urls,
-        'queued_at': timezone.now().isoformat(),
-    }
+    metadata = _build_refresh_metadata(
+        source_urls,
+        phase='queued',
+        queued_at=timezone.now().isoformat(),
+    )
     if variant:
         variant.metadata = metadata
         variant.error_message = ''

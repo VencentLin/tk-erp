@@ -518,8 +518,35 @@ class TestTikTokProfileSave(TestCase):
         self.assertEqual(resp.status_code, 200)
         variant = TikTokImageVariantSet.objects.get(profile=self.profile)
         self.assertEqual(variant.status, TikTokImageVariantSet.STATUS_REFRESHING)
+        progress = variant.metadata['progress']
+        self.assertEqual(progress['completed'], 0)
+        self.assertEqual(progress['total'], len(variant.metadata['source_urls']))
+        self.assertEqual(progress['phase'], 'queued')
         mocked.assert_called_once_with(self.profile.id)
         self.assertContains(resp, '刷新中')
+        self.assertContains(resp, f'0 / {progress["total"]}')
+
+    def test_profile_list_shows_refresh_variant_progress(self):
+        TikTokImageVariantSet.objects.create(
+            profile=self.profile,
+            status=TikTokImageVariantSet.STATUS_REFRESHING,
+            metadata={
+                'progress': {
+                    'completed': 3,
+                    'total': 9,
+                    'current_field': 'image_5',
+                    'phase': 'running',
+                    'percent': 33,
+                },
+            },
+        )
+
+        resp = self.client.get('/tiktok-profiles/')
+
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, '3 / 9')
+        self.assertContains(resp, 'image_5')
+        self.assertContains(resp, 'http-equiv="refresh"')
 
     def test_allow_variant_cleanup_marks_used_variants_expired(self):
         future = timezone.now() + timezone.timedelta(days=14)
@@ -784,3 +811,10 @@ class TestTikTokExportJobProcessing(TestCase):
         self.assertEqual(variant.export_job_id, job.id)
         self.assertTrue(self.profile.image_variant_needs_refresh)
         mocked_refresh.assert_called_once_with(self.profile.id)
+
+    def test_process_missing_tiktok_export_job_is_noop(self):
+        from apps.export_app.tiktok_export_jobs import process_tiktok_export_job_now
+
+        result = process_tiktok_export_job_now(999999)
+
+        self.assertIsNone(result)

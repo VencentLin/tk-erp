@@ -82,6 +82,38 @@ class TikTokListingProfile(models.Model):
             return 'Ready'
         return 'Missing'
 
+    @property
+    def current_refreshing_variant_set(self):
+        return (
+            self.image_variant_sets
+            .filter(status=TikTokImageVariantSet.STATUS_REFRESHING)
+            .order_by('-created_at', '-id')
+            .first()
+        )
+
+    @property
+    def image_variant_progress(self):
+        variant = self.current_refreshing_variant_set
+        if not variant:
+            return {}
+        metadata = variant.metadata or {}
+        progress = metadata.get('progress') or {}
+        source_urls = metadata.get('source_urls') or {}
+        total = progress.get('total') or len(source_urls)
+        completed = progress.get('completed') or 0
+        if progress.get('percent') is not None:
+            percent = progress.get('percent')
+        else:
+            percent = int(completed * 100 / total) if total else 0
+        return {
+            'phase': progress.get('phase') or 'queued',
+            'total': total,
+            'completed': completed,
+            'current_field': progress.get('current_field') or '',
+            'current_index': progress.get('current_index') or 0,
+            'percent': percent,
+        }
+
 
 class TikTokImageVariantSet(models.Model):
     """EasyImage-hosted rotated copies for fixed TikTok profile image URLs."""

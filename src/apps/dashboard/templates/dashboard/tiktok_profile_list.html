@@ -1,5 +1,10 @@
 {% extends 'dashboard/base.html' %}
 {% block title %}TikTok 上架配置{% endblock %}
+{% block extra_head %}
+{% if has_refreshing_variants %}
+<meta http-equiv="refresh" content="5">
+{% endif %}
+{% endblock %}
 {% block content %}
 <div class="d-flex justify-content-between align-items-center mb-3">
     <h5 class="mb-0"><i class="bi bi-file-earmark-spreadsheet"></i> TikTok 上架配置</h5>
@@ -39,6 +44,15 @@
                 <span class="badge bg-success">已就绪</span>
                 {% elif p.image_variant_status == 'Refreshing' %}
                 <span class="badge bg-info">刷新中</span>
+                {% with progress=p.image_variant_progress %}
+                <div class="small text-muted mt-1">
+                    {{ progress.completed }} / {{ progress.total }}
+                    {% if progress.current_field %}<span class="ms-1">当前: {{ progress.current_field }}</span>{% else %}<span class="ms-1">等待执行</span>{% endif %}
+                </div>
+                <div class="progress mt-1" style="height:6px;min-width:120px;">
+                    <div class="progress-bar" role="progressbar" style="width: {{ progress.percent }}%;"></div>
+                </div>
+                {% endwith %}
                 {% elif p.image_variant_status == 'Failed' %}
                 <span class="badge bg-danger">失败</span>
                 {% else %}

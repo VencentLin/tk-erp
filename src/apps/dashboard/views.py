@@ -19,7 +19,7 @@ from django.core.paginator import Paginator
 from django.conf import settings
 from django.core.files.base import ContentFile
 
-from apps.templates_app.models import TShirtTemplate, TikTokListingProfile
+from apps.templates_app.models import TShirtTemplate, TikTokImageVariantSet, TikTokListingProfile
 from apps.products.models import Product, ProductSKU, ImageAsset
 from apps.generation.pod_models import (
     POD_MODEL_POOL,
@@ -1986,7 +1986,13 @@ def tiktok_profile_list(request):
         .all()
         .order_by('name')
     )
-    return render(request, 'dashboard/tiktok_profile_list.html', {'profiles': profiles})
+    has_refreshing_variants = TikTokImageVariantSet.objects.filter(
+        status=TikTokImageVariantSet.STATUS_REFRESHING,
+    ).exists()
+    return render(request, 'dashboard/tiktok_profile_list.html', {
+        'profiles': profiles,
+        'has_refreshing_variants': has_refreshing_variants,
+    })
 
 
 def _tiktok_profile_form_context(profile, is_create):
