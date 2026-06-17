@@ -53,6 +53,8 @@ class TikTokListingProfile(models.Model):
     stretch = models.CharField(max_length=255, blank=True, default='')
     washing_instructions = models.CharField(max_length=255, blank=True, default='Machine Washable')
     waist_height = models.CharField(max_length=255, blank=True, default='')
+    image_variant_needs_refresh = models.BooleanField(default=False, db_index=True)
+    image_variant_error = models.TextField(blank=True, default='')
 
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -69,6 +71,58 @@ class TikTokListingProfile(models.Model):
     def size_list(self):
         """返回清洗后的尺码列表"""
         return [s.strip() for s in self.size_values.split(',') if s.strip()]
+
+    @property
+    def image_variant_status(self):
+        if self.image_variant_needs_refresh:
+            return 'Failed'
+        if self.image_variant_sets.filter(status=TikTokImageVariantSet.STATUS_REFRESHING).exists():
+            return 'Refreshing'
+        if self.image_variant_sets.filter(status=TikTokImageVariantSet.STATUS_READY).exists():
+            return 'Ready'
+        return 'Missing'
+
+
+class TikTokImageVariantSet(models.Model):
+    """EasyImage-hosted rotated copies for fixed TikTok profile image URLs."""
+    STATUS_READY = 'ready'
+    STATUS_USED = 'used'
+    STATUS_REFRESHING = 'refreshing'
+    STATUS_FAILED = 'failed'
+    STATUS_SUPERSEDED = 'superseded'
+    STATUS_CHOICES = [
+        (STATUS_READY, 'Ready'),
+        (STATUS_USED, 'Used'),
+        (STATUS_REFRESHING, 'Refreshing'),
+        (STATUS_FAILED, 'Failed'),
+        (STATUS_SUPERSEDED, 'Superseded'),
+    ]
+
+    profile = models.ForeignKey(
+        TikTokListingProfile,
+        on_delete=models.CASCADE,
+        related_name='image_variant_sets',
+    )
+    status = models.CharField(max_length=16, choices=STATUS_CHOICES, db_index=True)
+    image_urls = models.JSONField(default=dict, blank=True)
+    image_delete_urls = models.JSONField(default=dict, blank=True)
+    metadata = models.JSONField(default=dict, blank=True)
+    export_job_id = models.PositiveBigIntegerField(null=True, blank=True, db_index=True)
+    used_at = models.DateTimeField(null=True, blank=True)
+    expires_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    error_message = models.TextField(blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-created_at']
+        indexes = [
+            models.Index(fields=['profile', 'status', 'created_at'], name='templates_a_profile_a8ecce_idx'),
+            models.Index(fields=['status', 'expires_at'], name='templates_a_status_eb13bf_idx'),
+        ]
+
+    def __str__(self):
+        return f'{self.profile_id}:{self.status}:{self.created_at:%Y%m%d%H%M%S}'
 
 
 class TShirtTemplateTikTokProfile(models.Model):

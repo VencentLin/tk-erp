@@ -105,6 +105,12 @@ CELERY_RESULT_SERIALIZER = 'json'
 CELERY_TIMEZONE = 'Asia/Shanghai'
 CELERY_TASK_TRACK_STARTED = True
 CELERY_TASK_TIME_LIMIT = 30 * 60
+CELERY_BEAT_SCHEDULE = {
+    'cleanup-expired-tiktok-image-variants-daily': {
+        'task': 'apps.export_app.tasks.cleanup_expired_tiktok_image_variants_task',
+        'schedule': 24 * 60 * 60,
+    },
+}
 
 # MinIO / S3-compatible storage
 AWS_ACCESS_KEY_ID = config('MINIO_ACCESS_KEY', default='minioadmin')

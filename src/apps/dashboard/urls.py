@@ -57,11 +57,15 @@ urlpatterns = [
     path('products/<int:pid>/block-pod-text-model/', views.product_block_pod_text_model, name='product_block_pod_text_model'),
     path('products/<int:pid>/delete/', views.product_delete, name='product_delete'),
     path('products/<int:pid>/regenerate/', views.product_regenerate, name='product_regenerate'),
+    path('exports/tiktok/<int:job_id>/', views.tiktok_export_job_status, name='tiktok_export_job_status'),
+    path('exports/tiktok/<int:job_id>/download/', views.tiktok_export_job_download, name='tiktok_export_job_download'),
 
     # TikTok Listing Profiles
     path('tiktok-profiles/', views.tiktok_profile_list, name='tiktok_profile_list'),
     path('tiktok-profiles/create/', views.tiktok_profile_create, name='tiktok_profile_create'),
     path('tiktok-profiles/<int:pid>/edit/', views.tiktok_profile_edit, name='tiktok_profile_edit'),
+    path('tiktok-profiles/<int:pid>/refresh-variants/', views.tiktok_profile_refresh_variants, name='tiktok_profile_refresh_variants'),
+    path('tiktok-profiles/<int:pid>/allow-variant-cleanup/', views.tiktok_profile_allow_variant_cleanup, name='tiktok_profile_allow_variant_cleanup'),
     path('tiktok-profiles/<int:pid>/delete/', views.tiktok_profile_delete, name='tiktok_profile_delete'),
     path('tiktok-profiles/<int:pid>/copy/', views.tiktok_profile_copy, name='tiktok_profile_copy'),
 

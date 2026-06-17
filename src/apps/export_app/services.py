@@ -4,7 +4,11 @@ from pathlib import Path
 from openpyxl import load_workbook
 from django.http import HttpResponse
 from apps.products.models import Product
-from apps.templates_app.models import TikTokListingProfile, TShirtTemplateTikTokProfile
+from apps.templates_app.models import (
+    TikTokImageVariantSet,
+    TikTokListingProfile,
+    TShirtTemplateTikTokProfile,
+)
 from apps.storage.image_helpers import get_image_bytes
 
 # TikTok 模板路径
@@ -74,6 +78,11 @@ TIKTOK_COLUMNS = {
     'AG': 'sleeve_length', 'AH': 'season', 'AI': 'style', 'AJ': 'fit',
     'AK': 'stretch', 'AL': 'washing_instructions', 'AM': 'waist_height',
 }
+
+TIKTOK_VARIANT_IMAGE_FIELDS = (
+    'image_2', 'image_3', 'image_4', 'image_5', 'image_6', 'image_7', 'image_8', 'image_9',
+    'primary_variation_image', 'size_chart',
+)
 
 
 def _load_template_workbook():
@@ -175,6 +184,23 @@ def _make_seller_sku(profile, product_id, size):
     return sku[:50]
 
 
+def resolve_tiktok_profile_image_urls(profile):
+    urls = {field: getattr(profile, field, '') for field in TIKTOK_VARIANT_IMAGE_FIELDS}
+    variant = (
+        TikTokImageVariantSet.objects
+        .filter(profile=profile, status=TikTokImageVariantSet.STATUS_READY)
+        .order_by('-created_at', '-id')
+        .first()
+    )
+    if not variant:
+        return urls
+    for field in TIKTOK_VARIANT_IMAGE_FIELDS:
+        variant_url = (variant.image_urls or {}).get(field)
+        if variant_url:
+            urls[field] = variant_url
+    return urls
+
+
 def export_products_tiktok_xlsx(product_ids) -> bytes:
     products = list(Product.objects.filter(id__in=product_ids)
                     .prefetch_related('skus')
@@ -224,6 +250,7 @@ def export_products_tiktok_xlsx(product_ids) -> bytes:
 
         main_image = _get_main_image_url(product)
         description = profile.product_description or product.description or ''
+        profile_image_urls = resolve_tiktok_profile_image_urls(profile)
 
         for idx, size in enumerate(sizes):
             r = current_row
@@ -233,17 +260,17 @@ def export_products_tiktok_xlsx(product_ids) -> bytes:
             ws[f'{col_ref["product_name"]}{r}'] = product.title or 'Untitled'
             ws[f'{col_ref["description"]}{r}'] = description
             ws[f'{col_ref["main_image"]}{r}'] = main_image
-            ws[f'{col_ref["image_2"]}{r}'] = profile.image_2
-            ws[f'{col_ref["image_3"]}{r}'] = profile.image_3
-            ws[f'{col_ref["image_4"]}{r}'] = profile.image_4
-            ws[f'{col_ref["image_5"]}{r}'] = profile.image_5
-            ws[f'{col_ref["image_6"]}{r}'] = profile.image_6
-            ws[f'{col_ref["image_7"]}{r}'] = profile.image_7
-            ws[f'{col_ref["image_8"]}{r}'] = profile.image_8
-            ws[f'{col_ref["image_9"]}{r}'] = profile.image_9
+            ws[f'{col_ref["image_2"]}{r}'] = profile_image_urls['image_2']
+            ws[f'{col_ref["image_3"]}{r}'] = profile_image_urls['image_3']
+            ws[f'{col_ref["image_4"]}{r}'] = profile_image_urls['image_4']
+            ws[f'{col_ref["image_5"]}{r}'] = profile_image_urls['image_5']
+            ws[f'{col_ref["image_6"]}{r}'] = profile_image_urls['image_6']
+            ws[f'{col_ref["image_7"]}{r}'] = profile_image_urls['image_7']
+            ws[f'{col_ref["image_8"]}{r}'] = profile_image_urls['image_8']
+            ws[f'{col_ref["image_9"]}{r}'] = profile_image_urls['image_9']
             ws[f'{col_ref["primary_variation_name"]}{r}'] = profile.primary_variation_name
             ws[f'{col_ref["primary_variation_value"]}{r}'] = profile.primary_variation_value
-            ws[f'{col_ref["primary_variation_image"]}{r}'] = profile.primary_variation_image or ''
+            ws[f'{col_ref["primary_variation_image"]}{r}'] = profile_image_urls['primary_variation_image'] or ''
             ws[f'{col_ref["secondary_variation_name"]}{r}'] = profile.secondary_variation_name
             ws[f'{col_ref["secondary_variation_value"]}{r}'] = size
             ws[f'{col_ref["package_weight_g"]}{r}'] = float(profile.package_weight_g)
@@ -258,7 +285,7 @@ def export_products_tiktok_xlsx(product_ids) -> bytes:
             ws[f'{col_ref["pre_order_time"]}{r}'] = None
             ws[f'{col_ref["quantity"]}{r}'] = profile.quantity
             ws[f'{col_ref["seller_sku"]}{r}'] = _make_seller_sku(profile, product.id, size)
-            ws[f'{col_ref["size_chart"]}{r}'] = profile.size_chart
+            ws[f'{col_ref["size_chart"]}{r}'] = profile_image_urls['size_chart']
             ws[f'{col_ref["cod"]}{r}'] = profile.cod
             ws[f'{col_ref["materials"]}{r}'] = profile.materials
             ws[f'{col_ref["pattern"]}{r}'] = profile.pattern

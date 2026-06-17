@@ -3,12 +3,22 @@ import io
 import pytest
 from unittest.mock import patch
 from openpyxl import load_workbook
+from PIL import Image
 from django.test import TestCase, Client
 from django.http import HttpResponse
 from django.contrib.auth.models import User
+from django.core.management import call_command
+from django.utils import timezone
 from apps.core.models import Country
-from apps.templates_app.models import TikTokListingProfile, TShirtTemplate, TShirtTemplateTikTokProfile
+from apps.storage.easyimage import EasyImageUploadResult
+from apps.templates_app.models import (
+    TikTokImageVariantSet,
+    TikTokListingProfile,
+    TShirtTemplate,
+    TShirtTemplateTikTokProfile,
+)
 from apps.products.models import Product, ProductSKU
+from apps.export_app.models import TikTokExportJob
 from apps.export_app.services import (
     export_products_tiktok_xlsx, _resolve_profile, _load_template_workbook,
     build_tiktok_export_response, get_tiktok_template_form_options,
@@ -153,6 +163,35 @@ class TestTikTokExport(TestCase):
         assert ws['AC6'].value == 'Y'  # cod
         assert ws['AD6'].value == 'Cotton'  # materials
 
+    def test_static_image_columns_use_ready_variant_set_without_changing_profile(self):
+        p = self._create_product_with_image('Variant URL Test')
+        self.profile.image_2 = 'https://source.example/image-2.jpg'
+        self.profile.primary_variation_image = 'https://source.example/color.jpg'
+        self.profile.size_chart = 'https://source.example/size-chart.jpg'
+        self.profile.save()
+        TikTokImageVariantSet.objects.create(
+            profile=self.profile,
+            status=TikTokImageVariantSet.STATUS_READY,
+            image_urls={
+                'image_2': 'https://easy.example/variant-image-2.jpg',
+                'primary_variation_image': 'https://easy.example/variant-color.jpg',
+                'size_chart': 'https://easy.example/variant-size-chart.jpg',
+            },
+            metadata={'hash': 'abc123'},
+        )
+
+        data = export_products_tiktok_xlsx([p.id])
+
+        wb = load_workbook(io.BytesIO(data))
+        ws = wb['Template']
+        assert ws['F6'].value == 'https://easy.example/variant-image-2.jpg'
+        assert ws['P6'].value == 'https://easy.example/variant-color.jpg'
+        assert ws['AB6'].value == 'https://easy.example/variant-size-chart.jpg'
+        self.profile.refresh_from_db()
+        assert self.profile.image_2 == 'https://source.example/image-2.jpg'
+        assert self.profile.primary_variation_image == 'https://source.example/color.jpg'
+        assert self.profile.size_chart == 'https://source.example/size-chart.jpg'
+
     def test_missing_main_image_raises(self):
         p = Product.objects.create(country=self.country, generation_mode='pod', template=self.template)
         with pytest.raises(ValueError, match='no main image'):
@@ -229,6 +268,98 @@ class TestTikTokExport(TestCase):
         sku = ws['AA6'].value
         assert sku.startswith('MYPREFIX-')
         assert len(sku) <= 50
+
+    def test_refresh_tiktok_image_variants_uploads_reencoded_ready_set(self):
+        from apps.export_app.tiktok_image_variants import refresh_tiktok_image_variants
+
+        source_urls = {
+            'image_2': 'https://source.example/image-2.png',
+            'primary_variation_image': 'https://source.example/color.png',
+            'size_chart': 'https://source.example/size-chart.png',
+        }
+        for field in (
+            'image_2', 'image_3', 'image_4', 'image_5', 'image_6', 'image_7', 'image_8', 'image_9',
+            'primary_variation_image', 'size_chart',
+        ):
+            setattr(self.profile, field, source_urls.get(field, ''))
+        self.profile.save()
+        raw = io.BytesIO()
+        Image.new('RGB', (4, 4), color='red').save(raw, format='PNG')
+        source_bytes = raw.getvalue()
+        uploaded = []
+
+        class FakeResponse:
+            content = source_bytes
+            headers = {'content-type': 'image/png'}
+
+            def raise_for_status(self):
+                return None
+
+        def fake_upload(data, filename, content_type):
+            uploaded.append((data, filename, content_type))
+            return EasyImageUploadResult(
+                url=f'https://easy.example/{filename}',
+                delete_url=f'https://easy.example/delete/{filename}',
+            )
+
+        with patch('apps.export_app.tiktok_image_variants.httpx.get', return_value=FakeResponse()):
+            with patch('apps.export_app.tiktok_image_variants.upload_image_bytes', side_effect=fake_upload):
+                variant = refresh_tiktok_image_variants(self.profile.id)
+
+        assert variant.status == TikTokImageVariantSet.STATUS_READY
+        assert set(variant.image_urls) == set(source_urls)
+        assert variant.image_urls['image_2'].startswith('https://easy.example/tiktok-profile-')
+        assert variant.image_delete_urls['size_chart'].startswith('https://easy.example/delete/')
+        assert len(uploaded) == 3
+        assert len({item[1] for item in uploaded}) == 3
+        assert all(item[0] != source_bytes for item in uploaded)
+        self.profile.refresh_from_db()
+        assert self.profile.image_2 == source_urls['image_2']
+
+    def test_mark_variant_set_used_sets_expiry_for_cleanup(self):
+        from apps.export_app.tiktok_image_variants import mark_variant_set_used
+
+        variant = TikTokImageVariantSet.objects.create(
+            profile=self.profile,
+            status=TikTokImageVariantSet.STATUS_READY,
+            image_urls={'image_2': 'https://easy.example/variant.jpg'},
+        )
+        before = timezone.now()
+
+        mark_variant_set_used(variant, export_job_id=987)
+
+        variant.refresh_from_db()
+        assert variant.status == TikTokImageVariantSet.STATUS_USED
+        assert variant.export_job_id == 987
+        assert variant.used_at >= before
+        assert variant.expires_at >= before + timezone.timedelta(days=14)
+
+    def test_cleanup_expired_tiktok_image_variants_keeps_current_ready_set(self):
+        from apps.export_app.tiktok_image_variants import cleanup_expired_tiktok_image_variants
+
+        old = timezone.now() - timezone.timedelta(days=1)
+        expired = TikTokImageVariantSet.objects.create(
+            profile=self.profile,
+            status=TikTokImageVariantSet.STATUS_USED,
+            image_urls={'image_2': 'https://easy.example/old.jpg'},
+            image_delete_urls={'image_2': 'https://easy.example/delete-old'},
+            expires_at=old,
+        )
+        ready = TikTokImageVariantSet.objects.create(
+            profile=self.profile,
+            status=TikTokImageVariantSet.STATUS_READY,
+            image_urls={'image_2': 'https://easy.example/ready.jpg'},
+            image_delete_urls={'image_2': 'https://easy.example/delete-ready'},
+            expires_at=old,
+        )
+
+        with patch('apps.export_app.tiktok_image_variants.delete_image') as mocked_delete:
+            deleted_count = cleanup_expired_tiktok_image_variants()
+
+        assert deleted_count == 1
+        assert not TikTokImageVariantSet.objects.filter(id=expired.id).exists()
+        assert TikTokImageVariantSet.objects.filter(id=ready.id).exists()
+        mocked_delete.assert_called_once_with('https://easy.example/delete-old')
 
 
 class TestTikTokProfileSave(TestCase):
@@ -358,6 +489,48 @@ class TestTikTokProfileSave(TestCase):
         self.assertFalse(TikTokListingProfile.objects.filter(id=self.profile.id).exists())
         self.assertFalse(TShirtTemplateTikTokProfile.objects.filter(profile=self.profile).exists())
 
+    def test_profile_list_shows_variant_status_and_refresh_action(self):
+        TikTokImageVariantSet.objects.create(
+            profile=self.profile,
+            status=TikTokImageVariantSet.STATUS_READY,
+            image_urls={'image_2': 'https://easy.example/variant.jpg'},
+        )
+
+        resp = self.client.get('/tiktok-profiles/')
+
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, 'Variant')
+        self.assertContains(resp, 'Ready')
+        self.assertContains(resp, f'/tiktok-profiles/{self.profile.id}/refresh-variants/')
+
+    def test_manual_refresh_variants_queues_profile_refresh(self):
+        with patch('apps.export_app.tiktok_image_variants.enqueue_tiktok_image_variant_refresh') as mocked:
+            resp = self.client.post(f'/tiktok-profiles/{self.profile.id}/refresh-variants/')
+
+        self.assertEqual(resp.status_code, 302)
+        mocked.assert_called_once_with(self.profile.id)
+
+    def test_allow_variant_cleanup_marks_used_variants_expired(self):
+        future = timezone.now() + timezone.timedelta(days=14)
+        variant = TikTokImageVariantSet.objects.create(
+            profile=self.profile,
+            status=TikTokImageVariantSet.STATUS_USED,
+            image_urls={'image_2': 'https://easy.example/old.jpg'},
+            expires_at=future,
+        )
+
+        resp = self.client.post(f'/tiktok-profiles/{self.profile.id}/allow-variant-cleanup/')
+
+        self.assertEqual(resp.status_code, 302)
+        variant.refresh_from_db()
+        self.assertLessEqual(variant.expires_at, timezone.now())
+
+    def test_prepare_tiktok_image_variants_command_refreshes_active_profiles(self):
+        with patch('apps.templates_app.management.commands.prepare_tiktok_image_variants.refresh_tiktok_image_variants') as mocked:
+            call_command('prepare_tiktok_image_variants', profile_id=[self.profile.id])
+
+        mocked.assert_called_once_with(self.profile.id)
+
 
 class TestTikTokProfileCopy(TestCase):
     """Test profile copy functionality"""
@@ -428,19 +601,22 @@ class TestTikTokExportSelection(TestCase):
         first = self._product('First Unexported')
         second = self._product('Second Unexported')
 
-        with patch('apps.export_app.services.build_tiktok_export_response', return_value=HttpResponse(b'ok')) as mocked:
+        with patch('apps.export_app.tiktok_export_jobs.enqueue_tiktok_export_job') as mocked:
             response = self.client.get('/products/export/', {'export_count': '2', 'country': 'ID'})
 
-        self.assertEqual(response.status_code, 200)
-        selected_ids = mocked.call_args.args[0]
-        self.assertEqual(set(selected_ids), {first.id, second.id})
+        self.assertEqual(response.status_code, 302)
+        job = TikTokExportJob.objects.get()
+        self.assertEqual(set(job.product_ids), {first.id, second.id})
+        self.assertEqual(job.status, TikTokExportJob.STATUS_PENDING)
+        self.assertIn(f'/exports/tiktok/{job.id}/', response['Location'])
+        mocked.assert_called_once()
 
         already_exported.refresh_from_db()
         first.refresh_from_db()
         second.refresh_from_db()
         self.assertEqual(already_exported.tiktok_export_count, 1)
-        self.assertEqual(first.tiktok_export_count, 1)
-        self.assertEqual(second.tiktok_export_count, 1)
+        self.assertEqual(first.tiktok_export_count, 0)
+        self.assertEqual(second.tiktok_export_count, 0)
 
     def test_exported_filter_orders_by_export_count_ascending(self):
         high_count = self._product('High Count', export_count=5)
@@ -448,30 +624,92 @@ class TestTikTokExportSelection(TestCase):
         mid_count = self._product('Mid Count', export_count=3)
         self._product('Never Exported', export_count=0)
 
-        with patch('apps.export_app.services.build_tiktok_export_response', return_value=HttpResponse(b'ok')) as mocked:
+        with patch('apps.export_app.tiktok_export_jobs.enqueue_tiktok_export_job') as mocked:
             response = self.client.get('/products/export/', {
                 'export_count': '2',
                 'country': 'ID',
                 'export_status': 'exported',
             })
 
-        self.assertEqual(response.status_code, 200)
-        selected_ids = mocked.call_args.args[0]
+        self.assertEqual(response.status_code, 302)
+        job = TikTokExportJob.objects.get()
+        selected_ids = job.product_ids
         self.assertEqual(selected_ids, [low_count.id, mid_count.id])
+        mocked.assert_called_once()
 
         low_count.refresh_from_db()
         mid_count.refresh_from_db()
         high_count.refresh_from_db()
-        self.assertEqual(low_count.tiktok_export_count, 2)
-        self.assertEqual(mid_count.tiktok_export_count, 4)
+        self.assertEqual(low_count.tiktok_export_count, 1)
+        self.assertEqual(mid_count.tiktok_export_count, 3)
         self.assertEqual(high_count.tiktok_export_count, 5)
 
     def test_failed_auto_export_does_not_increment_count(self):
         product = self._product('Will Fail')
 
-        with patch('apps.export_app.services.build_tiktok_export_response', side_effect=ValueError('boom')):
+        with patch('apps.export_app.tiktok_export_jobs.create_tiktok_export_job', side_effect=ValueError('boom')):
             response = self.client.get('/products/export/', {'export_count': '1', 'country': 'ID'})
 
         self.assertEqual(response.status_code, 302)
         product.refresh_from_db()
         self.assertEqual(product.tiktok_export_count, 0)
+
+
+class TestTikTokExportJobProcessing(TestCase):
+    def setUp(self):
+        self.country = Country.objects.create(code='ID', name='Indonesia')
+        self.profile = TikTokListingProfile.objects.create(
+            name='Job Profile', category='Men\'s Tops/T-shirts',
+            brand='JobBrand', size_values='S,M', retail_price=150,
+            quantity=100, cod='Y', materials='Cotton',
+            country=self.country,
+        )
+        self.template = TShirtTemplate.objects.create(
+            name='Job Template', color='white', is_pod_template=True,
+        )
+        TShirtTemplateTikTokProfile.objects.create(
+            template=self.template, country=self.country, profile=self.profile,
+        )
+
+    def _product(self):
+        product = Product.objects.create(
+            country=self.country,
+            title='Job Product',
+            generation_mode='pod',
+            template=self.template,
+            tiktok_export_count=0,
+        )
+        sku = ProductSKU.objects.create(product=product)
+        sku.mockup_image_url = 'https://example.com/job-product.jpg'
+        sku.save()
+        return product
+
+    def test_process_tiktok_export_job_generates_xlsx_and_marks_ready_variant_used(self):
+        from apps.export_app.tiktok_export_jobs import process_tiktok_export_job_now
+
+        product = self._product()
+        variant = TikTokImageVariantSet.objects.create(
+            profile=self.profile,
+            status=TikTokImageVariantSet.STATUS_READY,
+            image_urls={'image_2': 'https://easy.example/variant-image-2.jpg'},
+        )
+        job = TikTokExportJob.objects.create(
+            product_ids=[product.id],
+            status=TikTokExportJob.STATUS_PENDING,
+            filename_prefix='tiktok_export_ID',
+        )
+
+        with patch('apps.export_app.tiktok_export_jobs.enqueue_tiktok_variant_refresh') as mocked_refresh:
+            process_tiktok_export_job_now(job.id)
+
+        job.refresh_from_db()
+        product.refresh_from_db()
+        variant.refresh_from_db()
+        self.profile.refresh_from_db()
+        self.assertEqual(job.status, TikTokExportJob.STATUS_DONE)
+        self.assertTrue(bytes(job.output).startswith(b'PK'))
+        self.assertEqual(product.tiktok_export_count, 1)
+        self.assertEqual(variant.status, TikTokImageVariantSet.STATUS_USED)
+        self.assertEqual(variant.export_job_id, job.id)
+        self.assertTrue(self.profile.image_variant_needs_refresh)
+        mocked_refresh.assert_called_once_with(self.profile.id)

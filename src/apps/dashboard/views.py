@@ -1924,15 +1924,35 @@ def product_export(request):
     if fmt == 'legacy':
         from apps.export_app.services import build_export_response
         return build_export_response(ids, filename=fn_prefix.replace('tiktok_', 'tkerp_'))
-    # Default: TikTok XLSX
-    from apps.export_app.services import build_tiktok_export_response
+    # Default: TikTok XLSX job
+    from apps.export_app.tiktok_export_jobs import create_tiktok_export_job
     try:
-        response = build_tiktok_export_response(ids, filename=fn_prefix)
+        job = create_tiktok_export_job(ids, created_by=request.user, filename_prefix=fn_prefix)
     except ValueError as e:
         messages.error(request, str(e))
         return redirect('product_list')
-    Product.objects.filter(id__in=ids).update(tiktok_export_count=F('tiktok_export_count') + 1)
-    return response
+    return redirect('tiktok_export_job_status', job_id=job.id)
+
+
+@staff_required
+def tiktok_export_job_status(request, job_id):
+    from apps.export_app.models import TikTokExportJob
+    job = get_object_or_404(TikTokExportJob, id=job_id)
+    return render(request, 'dashboard/tiktok_export_job_status.html', {'job': job})
+
+
+@staff_required
+def tiktok_export_job_download(request, job_id):
+    from apps.export_app.models import TikTokExportJob
+    job = get_object_or_404(TikTokExportJob, id=job_id)
+    if not job.can_download:
+        messages.error(request, 'TikTok export is not ready for download.')
+        return redirect('tiktok_export_job_status', job_id=job.id)
+    return HttpResponse(
+        bytes(job.output),
+        content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        headers={'Content-Disposition': f'attachment; filename="{job.output_filename}"'},
+    )
 
 # ============================================================
 # TikTok Listing Profile
@@ -1940,7 +1960,13 @@ def product_export(request):
 
 @staff_required
 def tiktok_profile_list(request):
-    profiles = TikTokListingProfile.objects.select_related('country').all().order_by('name')
+    profiles = (
+        TikTokListingProfile.objects
+        .select_related('country')
+        .prefetch_related('image_variant_sets')
+        .all()
+        .order_by('name')
+    )
     return render(request, 'dashboard/tiktok_profile_list.html', {'profiles': profiles})
 
 
@@ -1974,6 +2000,26 @@ def tiktok_profile_edit(request, pid):
         messages.success(request, f'TikTok 上架配置 "{p.name}" 已更新')
         return redirect('tiktok_profile_list')
     return render(request, 'dashboard/tiktok_profile_form.html', _tiktok_profile_form_context(p, False))
+
+
+@staff_required
+def tiktok_profile_refresh_variants(request, pid):
+    p = get_object_or_404(TikTokListingProfile, id=pid)
+    if request.method == 'POST':
+        from apps.export_app.tiktok_image_variants import enqueue_tiktok_image_variant_refresh
+        enqueue_tiktok_image_variant_refresh(p.id)
+        messages.success(request, f'TikTok image variant refresh queued for "{p.name}"')
+    return redirect('tiktok_profile_list')
+
+
+@staff_required
+def tiktok_profile_allow_variant_cleanup(request, pid):
+    p = get_object_or_404(TikTokListingProfile, id=pid)
+    if request.method == 'POST':
+        from apps.export_app.tiktok_image_variants import allow_profile_variant_cleanup
+        count = allow_profile_variant_cleanup(p.id)
+        messages.success(request, f'{count} TikTok image variant set(s) marked for cleanup.')
+    return redirect('tiktok_profile_list')
 
 @staff_required
 def tiktok_profile_delete(request, pid):
