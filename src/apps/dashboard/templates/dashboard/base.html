@@ -92,9 +92,6 @@
         <a href="{% url 'tiktok_profile_list' %}" class="nav-link px-4 {% if 'tiktok_profile' in request.resolver_match.url_name %}active{% endif %}" style="font-size:13px">
             <i class="bi bi-file-earmark-spreadsheet"></i> <span>TikTok 上架配置</span>
         </a>
-        <a href="{% url 'tiktok_export_job_list' %}" class="nav-link px-4 {% if request.resolver_match.url_name == 'tiktok_export_job_list' %}active{% endif %}" style="font-size:13px">
-            <i class="bi bi-cloud-download"></i> <span>TikTok 导出记录</span>
-        </a>
         <a href="{% url 'preset_list' %}" class="nav-link {% if 'preset' in request.resolver_match.url_name %}active{% endif %}">
             <i class="bi bi-file-text"></i> <span>提示词预设</span>
         </a>
@@ -106,6 +103,9 @@
         </a>
         <a href="{% url 'product_list' %}" class="nav-link {% if request.resolver_match.url_name == 'product_list' %}active{% endif %}">
             <i class="bi bi-box-seam"></i> <span>产品库</span>
+        </a>
+        <a href="{% url 'tiktok_export_job_list' %}" class="nav-link px-4 {% if request.resolver_match.url_name == 'tiktok_export_job_list' %}active{% endif %}" style="font-size:13px">
+            <i class="bi bi-cloud-download"></i> <span>TikTok 导出记录</span>
         </a>
         <div class="nav-section">系统</div>
         <a href="{% url 'user_list' %}" class="nav-link {% if 'user' in request.resolver_match.url_name %}active{% endif %}">

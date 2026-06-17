@@ -699,6 +699,16 @@ class TestTikTokExportSelection(TestCase):
         self.assertContains(response, '/exports/tiktok/')
         self.assertContains(response, '导出记录')
 
+    def test_tiktok_export_jobs_nav_is_below_product_library(self):
+        response = self.client.get('/products/')
+
+        self.assertEqual(response.status_code, 200)
+        html = response.content.decode('utf-8')
+        self.assertLess(
+            html.index('href="/products/"'),
+            html.index('href="/exports/tiktok/"'),
+        )
+
     def test_export_job_list_uses_chinese_copy_and_download_actions(self):
         pending = TikTokExportJob.objects.create(
             product_ids=[1, 2],
