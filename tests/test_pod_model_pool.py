@@ -343,13 +343,12 @@ def test_deferred_pod_generation_batch_stops_when_stop_requested(tmp_path, monke
     assert [job['status'] for job in data['jobs']] == ['stopped', 'stopped']
 
 
-def test_pod_text_completion_scheduler_uses_single_worker_queue():
+def test_pod_text_completion_scheduler_uses_celery_queue():
     import apps.dashboard.views as views
 
     source = views._schedule_pod_text_completion.__code__.co_names
 
-    assert '_pod_text_executor' in source
-    assert 'submit' in source
+    assert 'enqueue_pod_text_completion' in source
     assert 'Thread' not in source
 
 

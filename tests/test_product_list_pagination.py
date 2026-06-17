@@ -179,15 +179,15 @@ class TestProductListPagination(TestCase):
             }), encoding='utf-8')
 
             with patch('apps.dashboard.views._JOB_PROGRESS_DIRS', [job_dir]), \
-                 patch('apps.dashboard.views.threading.Thread') as thread_cls:
+                 patch('apps.dashboard.views.enqueue_deferred_pod_generation_batch') as enqueue_batch:
                 response = self.client.post('/products/local-progress/resume/')
 
             self.assertEqual(response.status_code, 302)
             data = json.loads(job_file.read_text(encoding='utf-8'))
             self.assertFalse(data['stop_requested'])
-            thread_cls.assert_called_once()
-            args = thread_cls.call_args.kwargs['args']
-            resumed_jobs = args[0]
+            enqueue_batch.assert_called_once()
+            resumed_jobs = enqueue_batch.call_args.args[0]
+            self.assertEqual(enqueue_batch.call_args.args[1], str(job_file))
             self.assertEqual([job['job_index'] for job in resumed_jobs], [2, 3])
 
     def test_product_list_progress_exposes_control_flags(self):

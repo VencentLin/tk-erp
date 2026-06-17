@@ -3,7 +3,6 @@ import json, io, threading, sys, os, random, time, re
 from concurrent.futures import ThreadPoolExecutor, as_completed
 os.environ.setdefault('ORT_PROVIDERS', 'CPUExecutionProvider')
 
-_pod_text_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix='pod-text')
 _ACTIVE_LOCAL_JOB_FILES = set()
 
 from pathlib import Path
@@ -1548,10 +1547,9 @@ def product_resume_local_progress(request):
 
     job_type = data.get('job_type') or _infer_job_type_from_path(job_file)
     if job_type == 'pod':
-        target = _run_deferred_pod_generation_batch
+        enqueue_deferred_pod_generation_batch(jobs, str(job_file))
     else:
-        target = _run_deferred_generation_batch
-    threading.Thread(target=target, args=(jobs, str(job_file)), daemon=True).start()
+        enqueue_deferred_generation_batch(jobs, str(job_file))
     messages.success(request, f'已继续 {len(jobs)} 个本地生成任务')
     return redirect('product_list')
 
@@ -1638,9 +1636,9 @@ def product_create(request):
                 available_models=available_models,
             )
             total = len(jobs)
-            # Step 2: 启动单个批量 worker 线程
+            # Step 2: enqueue one batch worker task
             job_file = _save_pod_job_batch(jobs)
-            threading.Thread(target=_run_deferred_pod_generation_batch, args=(jobs, job_file), daemon=True).start()
+            enqueue_deferred_pod_generation_batch(jobs, job_file)
             messages.success(request, f'已创建 {total} 个 POD 本地生成任务，完成一条后写入产品库。')
             return redirect('product_list')
         else:
@@ -1668,7 +1666,7 @@ def product_create(request):
             )
             total = len(jobs)
             job_file = _save_generation_job_batch(jobs, prefix='direct')
-            threading.Thread(target=_run_deferred_generation_batch, args=(jobs, job_file), daemon=True).start()
+            enqueue_deferred_generation_batch(jobs, job_file)
             messages.success(request, f'已创建 {total} 个 Direct 本地生成任务，处理到单条时写入产品库。')
             return redirect('product_list')
 
@@ -1831,10 +1829,7 @@ def product_batch_regenerate(request):
         products = list(Product.objects.filter(id__in=visible_ids))
         for p in products:
             p.status = 'processing'; p.save()
-            if p.prompt_preset:
-                threading.Thread(target=_run_preset_generation, args=(p.id,), daemon=True).start()
-            else:
-                threading.Thread(target=_run_generation_v2, args=(p.id, 0), daemon=True).start()
+            enqueue_product_generation(p.id)
         messages.success(request, f'已启动 {len(products)} 个产品的重新生成')
     return redirect('product_list')
 
@@ -1865,7 +1860,7 @@ def product_backfill_text(request):
     # 立即标记为"文本补全中"
     Product.objects.filter(id__in=product_ids).update(
         status='text_processing', error_message='文本补全已加入队列')
-    threading.Thread(target=_run_text_backfill_batch, args=(product_ids,), daemon=True).start()
+    enqueue_text_backfill_batch(product_ids)
     messages.success(request,
         f'已启动 {len(product_ids)} 个产品文本补全，可在状态筛选中查看进度。')
     return redirect('product_list')
@@ -1876,10 +1871,7 @@ def product_generate_all(request):
     products = Product.objects.filter(status__in=['pending'])
     for p in products:
         p.status = 'processing'; p.save()
-        if p.prompt_preset:
-            threading.Thread(target=_run_preset_generation, args=(p.id,), daemon=True).start()
-        else:
-            threading.Thread(target=_run_generation_v2, args=(p.id, 0), daemon=True).start()
+        enqueue_product_generation(p.id)
     messages.success(request, f'已启动 {products.count()} 个产品的生成')
     return redirect('product_list')
 
@@ -1887,10 +1879,7 @@ def product_generate_all(request):
 def product_regenerate(request, pid):
     p = get_object_or_404(Product, id=pid)
     p.status = 'processing'; p.save()
-    if p.prompt_preset:
-        threading.Thread(target=_run_preset_generation, args=(p.id,), daemon=True).start()
-    else:
-        threading.Thread(target=_run_generation_v2, args=(p.id, 0), daemon=True).start()
+    enqueue_product_generation(p.id)
     messages.success(request, '正在后台生成...')
     return redirect('product_list')
 
@@ -2515,7 +2504,7 @@ def _run_pod_text_completion(product_id, base_seed=0):
 
 
 def _schedule_pod_text_completion(product_id, base_seed=0):
-    return _pod_text_executor.submit(_run_pod_text_completion, product_id, base_seed)
+    return enqueue_pod_text_completion(product_id, base_seed)
 
 
 def _ensure_project_root_on_path():
@@ -2527,6 +2516,36 @@ def _ensure_project_root_on_path():
 def _refresh_db_connection():
     """Drop stale thread-local DB connections before ORM work in long tasks."""
     close_old_connections()
+
+
+def enqueue_product_generation(product_id):
+    from apps.dashboard.tasks import generate_product_task
+
+    return generate_product_task.delay(product_id)
+
+
+def enqueue_deferred_generation_batch(jobs, job_file=''):
+    from apps.dashboard.tasks import run_deferred_generation_batch_task
+
+    return run_deferred_generation_batch_task.delay(jobs, job_file)
+
+
+def enqueue_deferred_pod_generation_batch(jobs, job_file=''):
+    from apps.dashboard.tasks import run_deferred_pod_generation_batch_task
+
+    return run_deferred_pod_generation_batch_task.delay(jobs, job_file)
+
+
+def enqueue_text_backfill_batch(product_ids):
+    from apps.dashboard.tasks import run_text_backfill_batch_task
+
+    return run_text_backfill_batch_task.delay(product_ids)
+
+
+def enqueue_pod_text_completion(product_id, base_seed=0):
+    from apps.dashboard.tasks import complete_pod_text_task
+
+    return complete_pod_text_task.delay(product_id, base_seed)
 
 
 def _generate_text_with_retry(product_id, retries=3, sleep_seconds=3):
@@ -3401,7 +3420,7 @@ def image_asset_create_products(request):
         user_id=request.user.id if request.user.is_authenticated else None,
     )
     job_file = _save_generation_job_batch(jobs, prefix='source_image')
-    threading.Thread(target=_run_deferred_generation_batch, args=(jobs, job_file), daemon=True).start()
+    enqueue_deferred_generation_batch(jobs, job_file)
 
     messages.success(request, f'已创建 {len(jobs)} 个素材图本地生成任务，跳过 {skipped} 个已生成素材。')
     return redirect('product_list')
