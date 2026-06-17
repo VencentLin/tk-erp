@@ -95,8 +95,8 @@ class TestProductListPagination(TestCase):
         self.assertEqual(context['local_generation_progress']['completed'], 1)
         self.assertEqual(context['local_generation_progress']['pending'], 1)
         self.assertEqual(context['local_generation_progress']['failed'], 1)
-        self.assertFalse(context['local_generation_progress']['active'])
-        self.assertTrue(context['local_generation_progress']['can_resume'])
+        self.assertTrue(context['local_generation_progress']['active'])
+        self.assertFalse(context['local_generation_progress']['can_resume'])
 
     def test_clear_local_generation_progress_dismisses_completed_latest_job(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -214,7 +214,7 @@ class TestProductListPagination(TestCase):
         self.assertTrue(progress['can_resume'])
         self.assertFalse(progress['active'])
 
-    def test_product_list_shows_resume_for_pending_job_not_running_in_current_process(self):
+    def test_product_list_shows_active_for_pending_celery_job_not_running_in_current_process(self):
         with tempfile.TemporaryDirectory() as tmp:
             job_dir = Path(tmp) / 'pod_jobs'
             job_dir.mkdir()
@@ -234,5 +234,5 @@ class TestProductListPagination(TestCase):
         self.assertEqual(response.status_code, 200)
         context = mocked_render.call_args.args[2]
         progress = context['local_generation_progress']
-        self.assertFalse(progress['active'])
-        self.assertTrue(progress['can_resume'])
+        self.assertTrue(progress['active'])
+        self.assertFalse(progress['can_resume'])

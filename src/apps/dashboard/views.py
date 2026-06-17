@@ -130,8 +130,9 @@ def _get_latest_local_generation_progress():
     total = len(jobs)
     done = counts['completed'] + counts['failed']
     raw_active = str(latest.resolve()) in _ACTIVE_LOCAL_JOB_FILES
+    file_active = counts['pending'] > 0 or counts['running'] > 0
     stop_requested = bool(data.get('stop_requested'))
-    active = raw_active and not stop_requested
+    active = (raw_active or file_active) and not stop_requested
     can_resume = counts['pending'] > 0 or counts['running'] > 0 or counts['stopped'] > 0 or counts['failed'] > 0
     return {
         **counts,
