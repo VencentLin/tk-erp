@@ -1,5 +1,3 @@
-import datetime
-
 from django.db.models import F
 from django.utils import timezone
 
@@ -88,9 +86,9 @@ def process_tiktok_export_job_now(job_id):
                 f'TikTok 上架配置 "{profile.name}" 的图片变体需要刷新后才能导出。'
             )
         data = export_products_tiktok_xlsx(job.product_ids)
-        timestamp = datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
+        completed_at = timezone.now()
         job.output = data
-        job.output_filename = f'{job.filename_prefix}_{timestamp}.xlsx'
+        job.output_filename = f'{job.filename_prefix}_{completed_at:%Y%m%d_%H%M%S}.xlsx'
 
         if variant:
             mark_variant_set_used(variant, export_job_id=job.id)
@@ -107,7 +105,7 @@ def process_tiktok_export_job_now(job_id):
             tiktok_export_count=F('tiktok_export_count') + 1
         )
         job.status = TikTokExportJob.STATUS_DONE
-        job.completed_at = timezone.now()
+        job.completed_at = completed_at
         job.save(update_fields=['status', 'completed_at', 'updated_at'])
         return job
     except Exception as exc:

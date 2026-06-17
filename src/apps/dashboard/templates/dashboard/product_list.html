@@ -7,6 +7,7 @@
         <a href="{% url 'product_create' %}" class="btn btn-primary rounded-pill"><i class="bi bi-plus-lg"></i> 创建产品</a>
         <button class="btn btn-warning rounded-pill" onclick="regenerateSelected()"><i class="bi bi-arrow-repeat"></i> 重新生成选中</button>
         <button class="btn btn-success rounded-pill" onclick="exportSelected()"><i class="bi bi-download"></i> 导出 TikTok 模板</button>
+        <a href="{% url 'tiktok_export_job_list' %}" class="btn btn-outline-success rounded-pill"><i class="bi bi-clock-history"></i> 导出记录</a>
         <button class="btn btn-info rounded-pill" onclick="backfillTextSelected()"><i class="bi bi-card-text"></i> 补全待生成文本</button>
         <button class="btn btn-danger rounded-pill" onclick="deleteSelected()"><i class="bi bi-trash"></i> 批量删除</button>
     </div>

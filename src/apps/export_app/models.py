@@ -57,3 +57,36 @@ class TikTokExportJob(models.Model):
     @property
     def can_download(self):
         return self.status == self.STATUS_DONE and bool(self.output)
+
+    @property
+    def product_count(self):
+        return len(self.product_ids or [])
+
+    @property
+    def display_filename(self):
+        if self.output_filename:
+            return self.output_filename
+        timestamp = self.created_at.strftime('%Y%m%d_%H%M%S') if self.created_at else 'pending'
+        return f'{self.filename_prefix}_{timestamp}.xlsx'
+
+    @property
+    def status_label(self):
+        labels = {
+            self.STATUS_PENDING: '等待处理',
+            self.STATUS_WAITING_FOR_VARIANT: '等待图片变体',
+            self.STATUS_EXPORTING: '正在导出',
+            self.STATUS_REFRESHING_NEXT: '刷新下一轮图片',
+            self.STATUS_DONE: '已完成',
+            self.STATUS_FAILED: '失败',
+        }
+        return labels.get(self.status, self.status)
+
+    @property
+    def status_badge_class(self):
+        if self.status == self.STATUS_DONE:
+            return 'bg-success'
+        if self.status == self.STATUS_FAILED:
+            return 'bg-danger'
+        if self.status == self.STATUS_PENDING:
+            return 'bg-warning text-dark'
+        return 'bg-info'

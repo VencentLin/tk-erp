@@ -619,7 +619,7 @@ class TestTikTokExportSelection(TestCase):
         job = TikTokExportJob.objects.get()
         self.assertEqual(set(job.product_ids), {first.id, second.id})
         self.assertEqual(job.status, TikTokExportJob.STATUS_PENDING)
-        self.assertIn(f'/exports/tiktok/{job.id}/', response['Location'])
+        self.assertEqual(response['Location'], '/exports/tiktok/')
         mocked.assert_called_once()
 
         already_exported.refresh_from_db()
@@ -665,19 +665,65 @@ class TestTikTokExportSelection(TestCase):
         product.refresh_from_db()
         self.assertEqual(product.tiktok_export_count, 0)
 
-    def test_export_job_status_page_uses_chinese_copy(self):
+    def test_product_list_links_to_tiktok_export_jobs(self):
+        response = self.client.get('/products/')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, '/exports/tiktok/')
+        self.assertContains(response, '导出记录')
+
+    def test_export_job_list_uses_chinese_copy_and_download_actions(self):
+        pending = TikTokExportJob.objects.create(
+            product_ids=[1, 2],
+            status=TikTokExportJob.STATUS_PENDING,
+            filename_prefix='tiktok_export_ID',
+            created_by=self.user,
+        )
+        done = TikTokExportJob.objects.create(
+            product_ids=[3],
+            status=TikTokExportJob.STATUS_DONE,
+            filename_prefix='tiktok_export_ID',
+            output=b'xlsx',
+            output_filename='tiktok_export_ID_20260617_153012.xlsx',
+            completed_at=timezone.now(),
+            created_by=self.user,
+        )
+
+        response = self.client.get('/exports/tiktok/')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'TikTok 导出记录')
+        self.assertContains(response, '等待处理')
+        self.assertContains(response, '已完成')
+        self.assertContains(response, f'tiktok_export_ID_{pending.created_at:%Y%m%d_%H%M%S}.xlsx')
+        self.assertContains(response, done.output_filename)
+        self.assertContains(response, f'/exports/tiktok/{done.id}/download/')
+        self.assertContains(response, 'http-equiv="refresh"')
+
+    def test_legacy_export_job_detail_url_is_removed(self):
         job = TikTokExportJob.objects.create(
             product_ids=[],
             status=TikTokExportJob.STATUS_PENDING,
             filename_prefix='tiktok_export_ID',
+            created_by=self.user,
         )
 
         response = self.client.get(f'/exports/tiktok/{job.id}/')
 
-        self.assertEqual(response.status_code, 200)
-        self.assertContains(response, 'TikTok 导出')
-        self.assertContains(response, '等待处理')
-        self.assertContains(response, '导出文件正在生成')
+        self.assertEqual(response.status_code, 404)
+
+    def test_unready_export_download_redirects_to_export_list(self):
+        job = TikTokExportJob.objects.create(
+            product_ids=[],
+            status=TikTokExportJob.STATUS_PENDING,
+            filename_prefix='tiktok_export_ID',
+            created_by=self.user,
+        )
+
+        response = self.client.get(f'/exports/tiktok/{job.id}/download/')
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response['Location'], '/exports/tiktok/')
 
 
 class TestTikTokExportJobProcessing(TestCase):

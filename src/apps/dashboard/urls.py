@@ -57,7 +57,7 @@ urlpatterns = [
     path('products/<int:pid>/block-pod-text-model/', views.product_block_pod_text_model, name='product_block_pod_text_model'),
     path('products/<int:pid>/delete/', views.product_delete, name='product_delete'),
     path('products/<int:pid>/regenerate/', views.product_regenerate, name='product_regenerate'),
-    path('exports/tiktok/<int:job_id>/', views.tiktok_export_job_status, name='tiktok_export_job_status'),
+    path('exports/tiktok/', views.tiktok_export_job_list, name='tiktok_export_job_list'),
     path('exports/tiktok/<int:job_id>/download/', views.tiktok_export_job_download, name='tiktok_export_job_download'),
 
     # TikTok Listing Profiles

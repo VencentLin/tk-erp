@@ -1931,14 +1931,33 @@ def product_export(request):
     except ValueError as e:
         messages.error(request, str(e))
         return redirect('product_list')
-    return redirect('tiktok_export_job_status', job_id=job.id)
+    return redirect('tiktok_export_job_list')
 
 
 @staff_required
-def tiktok_export_job_status(request, job_id):
+def tiktok_export_job_list(request):
     from apps.export_app.models import TikTokExportJob
-    job = get_object_or_404(TikTokExportJob, id=job_id)
-    return render(request, 'dashboard/tiktok_export_job_status.html', {'job': job})
+    jobs = (
+        TikTokExportJob.objects
+        .select_related('profile', 'created_by')
+        .all()
+        .order_by('-created_at', '-id')
+    )
+    paginator = Paginator(jobs, 50)
+    page_obj = paginator.get_page(request.GET.get('page'))
+    active_count = jobs.exclude(status__in=TikTokExportJob.TERMINAL_STATUSES).count()
+    done_count = jobs.filter(status=TikTokExportJob.STATUS_DONE).count()
+    failed_count = jobs.filter(status=TikTokExportJob.STATUS_FAILED).count()
+    return render(request, 'dashboard/tiktok_export_job_list.html', {
+        'jobs': page_obj.object_list,
+        'page_obj': page_obj,
+        'paginator': paginator,
+        'active_count': active_count,
+        'done_count': done_count,
+        'failed_count': failed_count,
+        'total_count': paginator.count,
+        'has_active_jobs': active_count > 0,
+    })
 
 
 @staff_required
@@ -1947,7 +1966,7 @@ def tiktok_export_job_download(request, job_id):
     job = get_object_or_404(TikTokExportJob, id=job_id)
     if not job.can_download:
         messages.error(request, 'TikTok 导出文件还没准备好，暂时不能下载。')
-        return redirect('tiktok_export_job_status', job_id=job.id)
+        return redirect('tiktok_export_job_list')
     return HttpResponse(
         bytes(job.output),
         content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
