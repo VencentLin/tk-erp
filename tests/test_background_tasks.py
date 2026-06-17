@@ -255,6 +255,25 @@ class TestBackgroundTaskViews(TestCase):
         self.assertEqual(payload['tasks'][0]['title'], '文本补全')
         self.assertIn('detail_url', payload['tasks'][0])
 
+    def test_task_detail_page_renders_realtime_shell(self):
+        from apps.dashboard.models import BackgroundTask
+
+        task = BackgroundTask.objects.create(
+            task_type=BackgroundTask.TYPE_POD_GENERATION,
+            status=BackgroundTask.STATUS_RUNNING,
+            title='POD 生成',
+            total=4,
+            completed=2,
+        )
+
+        response = self.client.get(f'/tasks/{task.id}/')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, '后台任务详情')
+        self.assertContains(response, 'data-task-detail')
+        self.assertContains(response, f'/tasks/{task.id}/status/')
+        self.assertNotContains(response, 'http-equiv="refresh"')
+
     def test_task_detail_status_api_returns_single_task(self):
         from apps.dashboard.models import BackgroundTask
 
