@@ -5,8 +5,15 @@ from django.utils import timezone
 from .models import BackgroundTask
 
 
+MAX_CURRENT_STEP_LENGTH = 255
+
+
 def _task_id(task_or_id):
     return task_or_id.id if isinstance(task_or_id, BackgroundTask) else task_or_id
+
+
+def _clamp_current_step(value):
+    return (value or '')[:MAX_CURRENT_STEP_LENGTH]
 
 
 def create_background_task(task_type, title, total=0, created_by=None, metadata=None):
@@ -32,7 +39,7 @@ def mark_task_running(task_or_id, current_step=''):
         status__in=BackgroundTask.TERMINAL_STATUSES
     ).update(
         status=BackgroundTask.STATUS_RUNNING,
-        current_step=current_step,
+        current_step=_clamp_current_step(current_step),
         updated_at=timezone.now(),
     )
 
@@ -47,13 +54,15 @@ def increment_task_progress(task_or_id, succeeded=True, current_step=''):
         else:
             task.failed_count += 1
         task.status = BackgroundTask.STATUS_RUNNING
-        task.current_step = current_step
+        task.current_step = _clamp_current_step(current_step)
         task.save(update_fields=['completed', 'failed_count', 'status', 'current_step', 'updated_at'])
         return task
 
 
 def mark_task_done(task_or_id, result_url=''):
-    BackgroundTask.objects.filter(id=_task_id(task_or_id)).update(
+    BackgroundTask.objects.filter(id=_task_id(task_or_id)).exclude(
+        status__in=BackgroundTask.TERMINAL_STATUSES
+    ).update(
         status=BackgroundTask.STATUS_DONE,
         result_url=result_url or '',
         completed_at=timezone.now(),
@@ -62,7 +71,9 @@ def mark_task_done(task_or_id, result_url=''):
 
 
 def mark_task_failed(task_or_id, error_message):
-    BackgroundTask.objects.filter(id=_task_id(task_or_id)).update(
+    BackgroundTask.objects.filter(id=_task_id(task_or_id)).exclude(
+        status__in=BackgroundTask.TERMINAL_STATUSES
+    ).update(
         status=BackgroundTask.STATUS_FAILED,
         error_message=(error_message or '')[:1000],
         completed_at=timezone.now(),
@@ -71,7 +82,9 @@ def mark_task_failed(task_or_id, error_message):
 
 
 def mark_task_stopped(task_or_id):
-    BackgroundTask.objects.filter(id=_task_id(task_or_id)).update(
+    BackgroundTask.objects.filter(id=_task_id(task_or_id)).exclude(
+        status__in=BackgroundTask.TERMINAL_STATUSES
+    ).update(
         status=BackgroundTask.STATUS_STOPPED,
         completed_at=timezone.now(),
         updated_at=timezone.now(),
@@ -105,7 +118,7 @@ def serialize_background_task(task):
         'metadata': task.metadata or {},
         'result_url': task.result_url,
         'detail_url': _task_detail_url(task),
-        'created_by': task.created_by.username if task.created_by else '',
+        'created_by': task.created_by.get_username() if task.created_by else '',
         'created_at': task.created_at.strftime('%Y-%m-%d %H:%M:%S') if task.created_at else '',
         'updated_at': task.updated_at.strftime('%Y-%m-%d %H:%M:%S') if task.updated_at else '',
         'completed_at': task.completed_at.strftime('%Y-%m-%d %H:%M:%S') if task.completed_at else '',
