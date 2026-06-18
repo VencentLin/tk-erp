@@ -304,16 +304,16 @@ def test_run_pod_generation_batch_runs_text_serially_without_spawning_text_threa
     assert 'Thread' not in source
 
 
-def test_deferred_pod_generation_schedules_text_without_blocking():
+def test_deferred_pod_generation_runs_text_inline_before_returning():
     import apps.dashboard.views as views
 
     source = views._run_deferred_pod_generation.__code__.co_names
 
-    assert '_schedule_pod_text_completion' in source
-    assert '_run_pod_text_completion' not in source
+    assert '_run_pod_text_completion' in source
+    assert '_schedule_pod_text_completion' not in source
 
 
-def test_deferred_pod_generation_marks_text_processing_before_scheduling_text():
+def test_deferred_pod_generation_marks_text_processing_before_inline_text():
     import inspect
     import apps.dashboard.views as views
 

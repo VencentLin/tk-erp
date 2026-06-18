@@ -3212,8 +3212,8 @@ def _run_deferred_pod_generation(job):
 
     t4 = time.time()
     Product.objects.filter(id=product.id).update(status='text_processing', seed=base_seed, error_message='等待生成标题和描述...')
-    print(f'POD#{product.id} print_gen={t1-t0:.1f}s rmbg={t2-t1:.1f}s composite={t3-t2:.1f}s db_save={t4-t3:.1f}s text_scheduled')
-    _schedule_pod_text_completion(product.id, base_seed)
+    print(f'POD#{product.id} print_gen={t1-t0:.1f}s rmbg={t2-t1:.1f}s composite={t3-t2:.1f}s db_save={t4-t3:.1f}s text_started')
+    _run_pod_text_completion(product.id, base_seed)
     return product.id
 
 
