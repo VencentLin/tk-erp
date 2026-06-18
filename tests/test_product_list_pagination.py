@@ -143,6 +143,15 @@ class TestProductListPagination(TestCase):
         self.assertIn("document.querySelectorAll('.product-check:checked')", template)
         self.assertNotIn('window.location.reload()}, 5000)', template)
 
+    def test_product_list_does_not_render_legacy_local_generation_progress(self):
+        template = Path('src/apps/dashboard/templates/dashboard/product_list.html').read_text(encoding='utf-8')
+
+        self.assertNotIn('local_generation_progress', template)
+        self.assertNotIn('product_resume_local_progress', template)
+        self.assertNotIn('product_stop_local_progress', template)
+        self.assertNotIn('product_clear_local_progress', template)
+        self.assertIn("{% url 'background_task_list' %}", template)
+
     def test_stop_local_generation_progress_sets_stop_flag(self):
         with tempfile.TemporaryDirectory() as tmp:
             job_dir = Path(tmp) / 'pod_jobs'

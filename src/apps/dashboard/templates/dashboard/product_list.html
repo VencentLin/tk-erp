@@ -14,47 +14,6 @@
     </div>
 </div>
 
-{% if local_generation_progress %}
-<div class="alert alert-info mb-3">
-    <div class="d-flex justify-content-between align-items-center mb-1">
-        <strong>本地生成任务进度</strong>
-        <div class="d-flex align-items-center gap-2">
-            <span>{{ local_generation_progress.done }} / {{ local_generation_progress.total }} ({{ local_generation_progress.percent }}%)</span>
-            {% if local_generation_progress.can_resume %}
-            <form method="post" action="{% url 'product_resume_local_progress' %}" class="m-0">
-                {% csrf_token %}
-                <button type="submit" class="btn btn-sm btn-outline-primary py-0">继续任务</button>
-            </form>
-            {% endif %}
-            {% if local_generation_progress.active %}
-            <form method="post" action="{% url 'product_stop_local_progress' %}" class="m-0">
-                {% csrf_token %}
-                <button type="submit" class="btn btn-sm btn-outline-warning py-0" onclick="return confirm('停止后当前正在生成的图片会先完成，后续任务会暂停。确认停止？')">停止任务</button>
-            </form>
-            {% endif %}
-            {% if not local_generation_progress.active %}
-            <form method="post" action="{% url 'product_clear_local_progress' %}" class="m-0">
-                {% csrf_token %}
-                <button type="submit" class="btn btn-sm btn-outline-secondary py-0">关闭</button>
-            </form>
-            {% endif %}
-        </div>
-    </div>
-    <div class="progress" style="height:10px;">
-        <div class="progress-bar" role="progressbar" style="width: {{ local_generation_progress.percent }}%;"></div>
-    </div>
-    <div class="small text-muted mt-1">
-        已完成 {{ local_generation_progress.completed }}，
-        等待 {{ local_generation_progress.pending }}，
-        运行中 {{ local_generation_progress.running }}，
-        暂停 {{ local_generation_progress.stopped }}，
-        失败 {{ local_generation_progress.failed }}
-        {% if local_generation_progress.stop_requested %}<span class="badge bg-warning text-dark ms-2">已请求停止</span>{% endif %}
-        <span class="ms-2">{{ local_generation_progress.filename }}</span>
-    </div>
-</div>
-{% endif %}
-
 <div class="card-table mb-4">
     <div class="card-header">
         <div class="d-flex align-items-center justify-content-between gap-3 flex-wrap w-100">
