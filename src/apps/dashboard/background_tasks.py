@@ -1,3 +1,5 @@
+import json
+
 from django.db import transaction
 from django.urls import NoReverseMatch, reverse
 from django.utils.http import url_has_allowed_host_and_scheme
@@ -103,6 +105,62 @@ def mark_task_stopped(task_or_id):
         completed_at=timezone.now(),
         updated_at=timezone.now(),
     )
+
+
+def _format_celery_failure(result):
+    raw = result.result or result.traceback or ''
+    message = str(raw)
+    try:
+        data = json.loads(raw)
+    except (TypeError, ValueError):
+        data = None
+    if isinstance(data, dict):
+        exc_type = data.get('exc_type') or 'CeleryFailure'
+        exc_message = data.get('exc_message') or ''
+        if isinstance(exc_message, (list, tuple)):
+            exc_message = ' '.join(str(part) for part in exc_message)
+        message = f'{exc_type}: {exc_message}'.strip()
+    return f'Celery 任务失败：{message}'[:1000]
+
+
+def sync_celery_failures(tasks):
+    tasks = list(tasks)
+    celery_ids = [
+        task.celery_task_id for task in tasks
+        if task.celery_task_id and task.status not in BackgroundTask.TERMINAL_STATUSES
+    ]
+    if not celery_ids:
+        return tasks
+
+    from django_celery_results.models import TaskResult
+
+    failures = {
+        result.task_id: result
+        for result in TaskResult.objects.filter(task_id__in=celery_ids, status='FAILURE')
+    }
+    if not failures:
+        return tasks
+
+    now = timezone.now()
+    for task in tasks:
+        result = failures.get(task.celery_task_id)
+        if not result or task.status in BackgroundTask.TERMINAL_STATUSES:
+            continue
+        error_message = _format_celery_failure(result)
+        updated = BackgroundTask.objects.filter(id=task.id).exclude(
+            status__in=BackgroundTask.TERMINAL_STATUSES
+        ).update(
+            status=BackgroundTask.STATUS_FAILED,
+            error_message=error_message,
+            completed_at=now,
+            updated_at=now,
+        )
+        if updated:
+            task.status = BackgroundTask.STATUS_FAILED
+            task.error_message = error_message
+            task.completed_at = now
+            task.updated_at = now
+    return tasks
 
 
 def _task_detail_url(task):

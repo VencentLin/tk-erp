@@ -256,6 +256,35 @@ class TestBackgroundTaskViews(TestCase):
         self.assertEqual(payload['tasks'][0]['title'], '文本补全')
         self.assertIn('detail_url', payload['tasks'][0])
 
+    def test_task_center_status_api_marks_celery_failures_failed(self):
+        from django_celery_results.models import TaskResult
+
+        from apps.dashboard.models import BackgroundTask
+
+        task = BackgroundTask.objects.create(
+            task_type=BackgroundTask.TYPE_POD_GENERATION,
+            status=BackgroundTask.STATUS_PENDING,
+            title='POD generation',
+            total=1,
+            celery_task_id='missing-task-id',
+        )
+        TaskResult.objects.create(
+            task_id='missing-task-id',
+            status='FAILURE',
+            result='{"exc_type":"NotRegistered","exc_message":["apps.dashboard.tasks.run_deferred_pod_generation_batch_task"]}',
+        )
+
+        response = self.client.get('/tasks/status/')
+
+        self.assertEqual(response.status_code, 200)
+        task.refresh_from_db()
+        self.assertEqual(task.status, BackgroundTask.STATUS_FAILED)
+        self.assertIn('NotRegistered', task.error_message)
+        payload = response.json()
+        self.assertEqual(payload['stats']['active'], 0)
+        self.assertEqual(payload['stats']['failed'], 1)
+        self.assertEqual(payload['tasks'][0]['status'], BackgroundTask.STATUS_FAILED)
+
     def test_task_center_status_api_uses_bounded_query_count_for_stats(self):
         from apps.dashboard.models import BackgroundTask
 

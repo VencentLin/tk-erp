@@ -29,7 +29,7 @@ from apps.generation.pod_models import (
 )
 from apps.core.models import Country, Store
 from apps.categories.models import PrintCategory, PromptPreset, PrintDesignPreset, PrintDesign, PODModelBlock
-from apps.dashboard.background_tasks import serialize_background_task
+from apps.dashboard.background_tasks import serialize_background_task, sync_celery_failures
 from apps.dashboard.models import BackgroundTask
 
 
@@ -1459,7 +1459,8 @@ def _background_task_stats(tasks_qs):
 @require_GET
 def background_task_list(request):
     tasks_qs = _background_task_queryset()
-    tasks = [serialize_background_task(task) for task in tasks_qs[:BACKGROUND_TASK_RECENT_LIMIT]]
+    recent_tasks = sync_celery_failures(tasks_qs[:BACKGROUND_TASK_RECENT_LIMIT])
+    tasks = [serialize_background_task(task) for task in recent_tasks]
     return render(request, 'dashboard/background_task_list.html', {
         'tasks': tasks,
         'stats': _background_task_stats(tasks_qs),
@@ -1470,6 +1471,7 @@ def background_task_list(request):
 @require_GET
 def background_task_detail(request, task_id):
     task = get_object_or_404(_background_task_queryset(), id=task_id)
+    sync_celery_failures([task])
     return render(request, 'dashboard/background_task_detail.html', {
         'task': serialize_background_task(task),
     })
@@ -1479,7 +1481,8 @@ def background_task_detail(request, task_id):
 @require_GET
 def background_task_status(request):
     tasks_qs = _background_task_queryset()
-    tasks = [serialize_background_task(task) for task in tasks_qs[:BACKGROUND_TASK_RECENT_LIMIT]]
+    recent_tasks = sync_celery_failures(tasks_qs[:BACKGROUND_TASK_RECENT_LIMIT])
+    tasks = [serialize_background_task(task) for task in recent_tasks]
     return JsonResponse({
         'stats': _background_task_stats(tasks_qs),
         'tasks': tasks,
@@ -1490,6 +1493,7 @@ def background_task_status(request):
 @require_GET
 def background_task_detail_status(request, task_id):
     task = get_object_or_404(_background_task_queryset(), id=task_id)
+    sync_celery_failures([task])
     return JsonResponse({
         'task': serialize_background_task(task),
     })
