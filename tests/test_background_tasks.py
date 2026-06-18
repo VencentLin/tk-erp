@@ -1,3 +1,7 @@
+import json
+import tempfile
+from pathlib import Path
+
 from django.contrib.auth.models import User
 from django.test import TestCase
 from unittest.mock import patch
@@ -34,6 +38,42 @@ class TestBackgroundTaskModel(TestCase):
 
         self.assertEqual(task.percent, 0)
         self.assertTrue(task.active)
+
+
+class TestGenerationJobFileHelpers(TestCase):
+    def test_generation_job_file_reader_accepts_utf8_bom(self):
+        from apps.dashboard.views import _read_generation_job_file
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / 'job.json'
+            payload = {'job_type': 'pod', 'jobs': []}
+            path.write_bytes(b'\xef\xbb\xbf' + json.dumps(payload).encode('utf-8'))
+
+            self.assertEqual(_read_generation_job_file(path), payload)
+
+    def test_stopping_pod_job_preserves_completed_status(self):
+        from apps.dashboard.views import _read_generation_job_file, _update_pod_job_file
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / 'pod_job.json'
+            path.write_text(
+                json.dumps({
+                    'job_type': 'pod',
+                    'jobs': [
+                        {'job_index': 1, 'status': 'completed', 'product_id': 123},
+                        {'job_index': 2, 'status': 'running'},
+                    ],
+                }),
+                encoding='utf-8',
+            )
+
+            _update_pod_job_file(path, 1, 'stopped')
+            _update_pod_job_file(path, 2, 'stopped')
+
+            data = _read_generation_job_file(path)
+            self.assertEqual(data['jobs'][0]['status'], 'completed')
+            self.assertEqual(data['jobs'][0]['product_id'], 123)
+            self.assertEqual(data['jobs'][1]['status'], 'stopped')
 
 
 class TestBackgroundTaskHelpers(TestCase):

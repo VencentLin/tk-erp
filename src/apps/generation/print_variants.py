@@ -3,7 +3,7 @@ import random
 import re
 from typing import Tuple
 
-from apps.generation.pod_text import extract_english_text_phrase, remove_text_marker
+from apps.generation.pod_text import remove_text_marker
 
 # POD 核心产品定义：独立的流行视觉符号 / logo-like 图案 / 表情包 / 装饰图案
 POD_PRINT_SYSTEM_PROMPT = (
@@ -191,7 +191,8 @@ def build_random_print_prompt(preset, seed: int = None) -> Tuple[str, str, dict]
         (positive_prompt, negative_prompt, metadata)
     """
     rng = random.Random(seed) if seed is not None else random.Random()
-    text_mode = getattr(preset, 'text_mode', 'no_text') or 'no_text'
+    requested_text_mode = getattr(preset, 'text_mode', 'no_text') or 'no_text'
+    text_mode = 'no_text'
 
     # 解析 .md VARIATION POOL
     md_pool = _parse_variation_pool_md(preset.content)
@@ -214,9 +215,9 @@ def build_random_print_prompt(preset, seed: int = None) -> Tuple[str, str, dict]
     base_description = re.sub(r'##\s*VARIATION\s*POOL\s*\n.*?(?=\n##|\Z)', '', base_description, flags=re.DOTALL | re.IGNORECASE)
     base_description = re.sub(r'##\s*NEGATIVE\s*\n.*$', '', base_description, flags=re.DOTALL | re.IGNORECASE)
     base_description = base_description.strip()
-    text_phrase = extract_english_text_phrase(base_description) if text_mode in {'text', 'mixed'} else ''
-    if text_phrase:
+    if requested_text_mode in {'text', 'mixed'}:
         base_description = remove_text_marker(base_description)
+    text_phrase = ''
     base_description = _sanitize_tshirt_words(base_description)
 
     # Build positive prompt
@@ -263,9 +264,11 @@ def build_random_print_prompt(preset, seed: int = None) -> Tuple[str, str, dict]
             'extra letters', 'misspelled text', 'gibberish text',
             'random glyphs', 'fake alphabet', 'unreadable text',
         ])
+    negative_parts = {part.strip().lower() for part in negative.split(',') if part.strip()}
     for kw in required_negatives:
-        if kw not in negative.lower():
+        if kw.lower() not in negative_parts:
             negative += f', {kw}'
+            negative_parts.add(kw.lower())
     negative = negative.strip(', ')
 
     metadata = {
@@ -277,8 +280,9 @@ def build_random_print_prompt(preset, seed: int = None) -> Tuple[str, str, dict]
         'seed': seed,
         'pool_source': 'md' if md_pool else 'default',
         'text_mode': text_mode,
+        'requested_text_mode': requested_text_mode,
         'text_phrase': text_phrase,
-        'text_render_mode': 'postprocess' if text_phrase else 'model_or_none',
+        'text_render_mode': 'disabled',
     }
 
     return positive, negative, metadata

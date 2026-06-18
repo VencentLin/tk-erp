@@ -562,7 +562,7 @@ class TestPrintVariation:
         assert len(pos1) > 0
         assert len(pos2) > 0
 
-    def test_text_mode_allows_readable_text(self):
+    def test_text_mode_is_forced_to_no_print_text(self):
         from apps.categories.models import PrintDesignPreset
         from apps.generation.print_variants import build_random_print_prompt
         preset = PrintDesignPreset(
@@ -576,12 +576,13 @@ class TestPrintVariation:
 
         assert 'STAY WILD' not in positive
         assert 'No readable text' in positive
-        assert 'text' not in [part.strip().lower() for part in negative.split(',')]
-        assert 'letters' not in [part.strip().lower() for part in negative.split(',')]
-        assert meta['text_mode'] == 'text'
-        assert meta['text_phrase'] == 'STAY WILD'
+        negative_parts = [part.strip().lower() for part in negative.split(',')]
+        assert 'text' in negative_parts
+        assert 'letters' in negative_parts
+        assert meta['text_mode'] == 'no_text'
+        assert meta['text_phrase'] == ''
 
-    def test_text_mode_uses_real_text_overlay_metadata(self):
+    def test_text_mode_does_not_emit_text_overlay_metadata(self):
         from apps.categories.models import PrintDesignPreset
         from apps.generation.print_variants import build_random_print_prompt
         preset = PrintDesignPreset(
@@ -595,8 +596,8 @@ class TestPrintVariation:
 
         assert 'STAY WILD' not in positive
         assert 'No readable text' in positive
-        assert meta['text_phrase'] == 'STAY WILD'
-        assert meta['text_render_mode'] == 'postprocess'
+        assert meta['text_phrase'] == ''
+        assert meta['text_render_mode'] == 'disabled'
 
     def test_text_phrase_rejects_non_english_or_too_long_text(self):
         from apps.generation.pod_text import extract_english_text_phrase

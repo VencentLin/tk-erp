@@ -163,7 +163,7 @@ def _find_latest_local_generation_job_file():
 
 def _local_generation_job_is_active(path):
     try:
-        data = json.loads(path.read_text(encoding='utf-8'))
+        data = _read_generation_job_file(path)
     except Exception:
         return False
     if data.get('stop_requested'):
@@ -182,7 +182,7 @@ def _infer_job_type_from_path(path):
 
 
 def _read_generation_job_file(path):
-    return json.loads(path.read_text(encoding='utf-8'))
+    return json.loads(path.read_text(encoding='utf-8-sig'))
 
 
 def _write_generation_job_file(path, data):
@@ -2751,16 +2751,18 @@ def _update_generation_job_file(job_file, job_index, status, product_id=None, er
         return
     try:
         path = Path(job_file)
-        data = json.loads(path.read_text(encoding='utf-8'))
+        data = _read_generation_job_file(path)
         for job in data.get('jobs', []):
             if job.get('job_index') == job_index:
+                if status == 'stopped' and (job.get('status') or 'pending') in {'completed', 'failed'}:
+                    break
                 job['status'] = status
                 if product_id:
                     job['product_id'] = product_id
                 if error:
                     job['error'] = error[:500]
                 break
-        path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
+        _write_generation_job_file(path, data)
     except Exception as exc:
         print(f'Generation job file update failed: {exc}')
 
@@ -3020,16 +3022,18 @@ def _update_pod_job_file(job_file, job_index, status, product_id=None, error='')
         return
     try:
         path = Path(job_file)
-        data = json.loads(path.read_text(encoding='utf-8'))
+        data = _read_generation_job_file(path)
         for job in data.get('jobs', []):
             if job.get('job_index') == job_index:
+                if status == 'stopped' and (job.get('status') or 'pending') in {'completed', 'failed'}:
+                    break
                 job['status'] = status
                 if product_id:
                     job['product_id'] = product_id
                 if error:
                     job['error'] = error[:500]
                 break
-        path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
+        _write_generation_job_file(path, data)
     except Exception as exc:
         print(f'POD job file update failed: {exc}')
 
