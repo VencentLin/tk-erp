@@ -173,6 +173,8 @@ class TestProductListPagination(TestCase):
             self.assertTrue(data['stop_requested'])
 
     def test_resume_local_generation_progress_starts_unfinished_pod_jobs(self):
+        from apps.dashboard.models import BackgroundTask
+
         with tempfile.TemporaryDirectory() as tmp:
             job_dir = Path(tmp) / 'pod_jobs'
             job_dir.mkdir()
@@ -186,6 +188,15 @@ class TestProductListPagination(TestCase):
                     {'job_index': 3, 'status': 'failed'},
                 ],
             }), encoding='utf-8')
+            task = BackgroundTask.objects.create(
+                task_type=BackgroundTask.TYPE_POD_GENERATION,
+                status=BackgroundTask.STATUS_STOPPED,
+                title='POD generation',
+                total=3,
+                completed=1,
+                failed_count=1,
+                metadata={'job_file': str(job_file)},
+            )
 
             with patch('apps.dashboard.views._JOB_PROGRESS_DIRS', [job_dir]), \
                  patch('apps.dashboard.views.enqueue_deferred_pod_generation_batch') as enqueue_batch:
@@ -194,10 +205,18 @@ class TestProductListPagination(TestCase):
             self.assertEqual(response.status_code, 302)
             data = json.loads(job_file.read_text(encoding='utf-8'))
             self.assertFalse(data['stop_requested'])
+            self.assertEqual(data['jobs'][1]['status'], 'pending')
+            self.assertEqual(data['jobs'][2]['status'], 'pending')
             enqueue_batch.assert_called_once()
             resumed_jobs = enqueue_batch.call_args.args[0]
             self.assertEqual(enqueue_batch.call_args.args[1], str(job_file))
+            self.assertEqual(enqueue_batch.call_args.args[2], task.id)
             self.assertEqual([job['job_index'] for job in resumed_jobs], [2, 3])
+            task.refresh_from_db()
+            self.assertEqual(task.status, BackgroundTask.STATUS_PENDING)
+            self.assertEqual(task.completed, 1)
+            self.assertEqual(task.failed_count, 0)
+            self.assertIsNone(task.completed_at)
 
     def test_product_list_progress_exposes_control_flags(self):
         with tempfile.TemporaryDirectory() as tmp:

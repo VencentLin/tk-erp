@@ -214,6 +214,56 @@ def _unfinished_generation_jobs(data):
         if (job.get('status') or 'pending') != 'completed'
     ]
 
+
+def _find_background_task_for_job_file(job_file):
+    resolved = str(Path(job_file).resolve())
+    raw = str(job_file)
+    for value in (resolved, raw):
+        task = BackgroundTask.objects.filter(metadata__job_file=value).order_by('-id').first()
+        if task:
+            return task
+    return None
+
+
+def _reopen_background_task_for_local_resume(job_file, data, jobs, user):
+    task = _find_background_task_for_job_file(job_file)
+    job_type = data.get('job_type') or _infer_job_type_from_path(Path(job_file))
+    all_jobs = data.get('jobs') or jobs
+    completed_count = sum(
+        1 for job in all_jobs
+        if (job.get('status') or 'pending') == 'completed'
+    )
+    if not task:
+        task_type = (
+            BackgroundTask.TYPE_POD_GENERATION
+            if job_type == 'pod'
+            else BackgroundTask.TYPE_PRODUCT_GENERATION
+        )
+        title_prefix = 'POD' if job_type == 'pod' else 'Direct'
+        task = BackgroundTask.objects.create(
+            task_type=task_type,
+            title=f'继续{title_prefix}生成 {len(jobs)} 个产品',
+            total=len(jobs),
+            created_by=user if getattr(user, 'is_authenticated', False) else None,
+            metadata={'job_file': str(job_file), 'mode': job_type},
+        )
+        return task
+
+    task.status = BackgroundTask.STATUS_PENDING
+    task.total = max(len(all_jobs), len(jobs), task.total)
+    task.completed = min(completed_count, task.total)
+    task.failed_count = 0
+    task.current_step = f'等待继续 {len(jobs)} 个任务'
+    task.celery_task_id = ''
+    task.error_message = ''
+    task.result_url = ''
+    task.completed_at = None
+    task.save(update_fields=[
+        'status', 'total', 'completed', 'failed_count', 'current_step',
+        'celery_task_id', 'error_message', 'result_url', 'completed_at', 'updated_at',
+    ])
+    return task
+
 staff_required = user_passes_test(lambda u: u.is_staff, login_url='/admin/login/')
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent.parent
 _JOB_PROGRESS_DIRS = [
@@ -1611,15 +1661,16 @@ def product_resume_local_progress(request):
 
     data['stop_requested'] = False
     for job in jobs:
-        if (job.get('status') or 'pending') in {'stopped', 'running', 'processing'}:
+        if (job.get('status') or 'pending') in {'stopped', 'running', 'processing', 'failed'}:
             job['status'] = 'pending'
     _write_generation_job_file(job_file, data)
 
     job_type = data.get('job_type') or _infer_job_type_from_path(job_file)
+    background_task = _reopen_background_task_for_local_resume(job_file, data, jobs, request.user)
     if job_type == 'pod':
-        enqueue_deferred_pod_generation_batch(jobs, str(job_file))
+        enqueue_deferred_pod_generation_batch(jobs, str(job_file), background_task.id)
     else:
-        enqueue_deferred_generation_batch(jobs, str(job_file))
+        enqueue_deferred_generation_batch(jobs, str(job_file), background_task.id)
     messages.success(request, f'已继续 {len(jobs)} 个本地生成任务')
     return redirect('product_list')
 
