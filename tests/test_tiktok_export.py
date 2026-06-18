@@ -271,6 +271,8 @@ class TestTikTokExport(TestCase):
         assert len(sku) <= 50
 
     def test_refresh_tiktok_image_variants_uploads_reencoded_ready_set(self):
+        from apps.dashboard.background_tasks import create_background_task
+        from apps.dashboard.models import BackgroundTask
         from apps.export_app.tiktok_image_variants import refresh_tiktok_image_variants
 
         source_urls = {
@@ -303,10 +305,19 @@ class TestTikTokExport(TestCase):
                 delete_url=f'https://easy.example/delete/{filename}',
             )
 
+        background_task = create_background_task(
+            task_type=BackgroundTask.TYPE_TIKTOK_VARIANT_REFRESH,
+            title='TikTok 图片变体刷新',
+            total=len(source_urls),
+            metadata={'profile_id': self.profile.id},
+        )
         with patch('apps.export_app.tiktok_image_variants.httpx.get', return_value=FakeResponse()):
             with patch('apps.export_app.tiktok_image_variants.upload_image_bytes', side_effect=fake_upload):
-                variant = refresh_tiktok_image_variants(self.profile.id)
+                variant = refresh_tiktok_image_variants(self.profile.id, background_task_id=background_task.id)
 
+        background_task.refresh_from_db()
+        assert background_task.status == BackgroundTask.STATUS_DONE
+        assert background_task.completed == background_task.total
         assert variant.status == TikTokImageVariantSet.STATUS_READY
         assert set(variant.image_urls) == set(source_urls)
         assert variant.image_urls['image_2'].startswith('https://easy.example/tiktok-profile-')
@@ -523,7 +534,13 @@ class TestTikTokProfileSave(TestCase):
         self.assertEqual(progress['completed'], 0)
         self.assertEqual(progress['total'], len(variant.metadata['source_urls']))
         self.assertEqual(progress['phase'], 'queued')
-        mocked.assert_called_once_with(self.profile.id)
+        from apps.dashboard.models import BackgroundTask
+
+        background_task = BackgroundTask.objects.get(task_type=BackgroundTask.TYPE_TIKTOK_VARIANT_REFRESH)
+        self.assertEqual(background_task.total, len(variant.metadata['source_urls']))
+        self.assertEqual(background_task.metadata['profile_id'], self.profile.id)
+        self.assertEqual(background_task.metadata['variant_id'], variant.id)
+        mocked.assert_called_once_with(self.profile.id, background_task.id)
         self.assertContains(resp, '刷新中')
         self.assertContains(resp, f'0 / {progress["total"]}')
 
@@ -547,7 +564,9 @@ class TestTikTokProfileSave(TestCase):
         self.assertEqual(resp.status_code, 200)
         self.assertContains(resp, '3 / 9')
         self.assertContains(resp, 'image_5')
-        self.assertContains(resp, 'http-equiv="refresh"')
+        self.assertNotContains(resp, 'http-equiv="refresh"')
+        self.assertContains(resp, '/tasks/status/')
+        self.assertContains(resp, '后台任务')
 
     def test_allow_variant_cleanup_marks_used_variants_expired(self):
         future = timezone.now() + timezone.timedelta(days=14)

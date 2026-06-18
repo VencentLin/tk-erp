@@ -7,8 +7,8 @@ from .tiktok_image_variants import (
 
 
 @shared_task
-def refresh_tiktok_image_variants_task(profile_id):
-    variant = refresh_tiktok_image_variants(profile_id)
+def refresh_tiktok_image_variants_task(profile_id, background_task_id=None):
+    variant = refresh_tiktok_image_variants(profile_id, background_task_id=background_task_id)
     return variant.id
 
 

@@ -109,7 +109,14 @@ def _download_image(url):
     return response.content
 
 
-def refresh_tiktok_image_variants(profile_id):
+def refresh_tiktok_image_variants(profile_id, background_task_id=None):
+    from apps.dashboard.background_tasks import (
+        increment_task_progress,
+        mark_task_done,
+        mark_task_failed,
+        mark_task_running,
+    )
+
     profile = TikTokListingProfile.objects.get(id=profile_id)
     source_urls = source_image_urls_for_profile(profile)
     variant = (
@@ -140,6 +147,8 @@ def refresh_tiktok_image_variants(profile_id):
     field_meta = {}
 
     try:
+        if background_task_id:
+            mark_task_running(background_task_id, current_step='正在刷新图片变体')
         for index, (field, source_url) in enumerate(source_urls.items(), start=1):
             field_statuses[field] = 'running'
             _save_refresh_progress(
@@ -173,6 +182,8 @@ def refresh_tiktok_image_variants(profile_id):
                 current_index=index,
                 field_statuses=field_statuses,
             )
+            if background_task_id:
+                increment_task_progress(background_task_id, succeeded=True, current_step=f'已刷新 {field}')
 
         TikTokImageVariantSet.objects.filter(
             profile=profile,
@@ -204,8 +215,23 @@ def refresh_tiktok_image_variants(profile_id):
         profile.image_variant_needs_refresh = False
         profile.image_variant_error = ''
         profile.save(update_fields=['image_variant_needs_refresh', 'image_variant_error', 'updated_at'])
+        if background_task_id:
+            mark_task_done(background_task_id, result_url='/tiktok-profiles/')
         return variant
     except Exception as exc:
+        if background_task_id:
+            current_field = ''
+            try:
+                current_field = (variant.metadata or {}).get('progress', {}).get('current_field') or ''
+            except Exception:
+                current_field = ''
+            if current_field:
+                increment_task_progress(
+                    background_task_id,
+                    succeeded=False,
+                    current_step=f'{current_field} 刷新失败',
+                )
+            mark_task_failed(background_task_id, str(exc))
         variant.status = TikTokImageVariantSet.STATUS_FAILED
         variant.error_message = str(exc)[:1000]
         metadata = dict(variant.metadata or {})
@@ -299,11 +325,27 @@ def mark_tiktok_image_variant_refresh_queued(profile_id):
     return variant
 
 
-def dispatch_tiktok_image_variant_refresh(profile_id):
+def dispatch_tiktok_image_variant_refresh(profile_id, background_task_id=None):
+    from apps.dashboard.background_tasks import set_celery_task_id
     from .tasks import refresh_tiktok_image_variants_task
-    refresh_tiktok_image_variants_task.delay(profile_id)
+
+    result = refresh_tiktok_image_variants_task.delay(profile_id, background_task_id)
+    if background_task_id:
+        set_celery_task_id(background_task_id, result.id)
+    return result
 
 
 def enqueue_tiktok_image_variant_refresh(profile_id):
-    mark_tiktok_image_variant_refresh_queued(profile_id)
-    dispatch_tiktok_image_variant_refresh(profile_id)
+    from apps.dashboard.background_tasks import create_background_task
+    from apps.dashboard.models import BackgroundTask
+
+    variant = mark_tiktok_image_variant_refresh_queued(profile_id)
+    profile = variant.profile
+    source_urls = (variant.metadata or {}).get('source_urls') or {}
+    background_task = create_background_task(
+        task_type=BackgroundTask.TYPE_TIKTOK_VARIANT_REFRESH,
+        title=f'TikTok 图片变体刷新：{profile.name}',
+        total=len(source_urls),
+        metadata={'profile_id': profile.id, 'variant_id': variant.id},
+    )
+    dispatch_tiktok_image_variant_refresh(profile_id, background_task.id)
