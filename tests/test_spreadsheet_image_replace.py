@@ -1,5 +1,8 @@
+import io
+
 import pytest
 from openpyxl import Workbook
+from openpyxl import load_workbook
 
 
 def build_listing_workbook():
@@ -78,3 +81,41 @@ class TestSpreadsheetImageReplaceService:
 
         with pytest.raises(ValueError, match="Template sheet not found"):
             scan_workbook_image_urls(workbook)
+
+    def test_replace_image_urls_reuses_one_new_url_for_duplicates(self):
+        from apps.export_app.spreadsheet_image_replace import (
+            replace_workbook_image_urls,
+            scan_workbook_image_urls,
+        )
+
+        workbook = build_listing_workbook()
+        scan = scan_workbook_image_urls(workbook)
+        mapping = {
+            "https://img.test/main-a.jpg": "https://cdn.test/new-main.jpg",
+            "https://img.test/detail-a.jpg": "https://cdn.test/new-detail.jpg",
+            "https://img.test/size-chart.jpg": "https://cdn.test/new-size.jpg",
+        }
+
+        replaced = replace_workbook_image_urls(workbook, scan, mapping)
+
+        sheet = workbook["Template"]
+        assert replaced == 6
+        assert sheet["E6"].value == "https://cdn.test/new-main.jpg"
+        assert sheet["E7"].value == "https://cdn.test/new-main.jpg"
+        assert sheet["F6"].value == "https://cdn.test/new-detail.jpg"
+        assert sheet["G6"].value == "https://cdn.test/new-detail.jpg"
+        assert sheet["I6"].value == "https://cdn.test/new-size.jpg"
+        assert sheet["I7"].value == "https://cdn.test/new-size.jpg"
+        assert sheet["H6"].value == "SKU-A"
+        assert workbook["HiddenAttr"]["A1"].value == "must stay"
+
+    def test_save_workbook_bytes_preserves_other_sheets(self):
+        from apps.export_app.spreadsheet_image_replace import save_workbook_bytes
+
+        workbook = build_listing_workbook()
+
+        data = save_workbook_bytes(workbook)
+
+        reloaded = load_workbook(io.BytesIO(data), data_only=False)
+        assert "HiddenAttr" in reloaded.sheetnames
+        assert reloaded["HiddenAttr"]["A1"].value == "must stay"

@@ -1,5 +1,6 @@
 from collections import Counter
 from dataclasses import dataclass
+from io import BytesIO
 from typing import Mapping
 
 from openpyxl.utils import get_column_letter
@@ -83,6 +84,33 @@ def scan_workbook_image_urls(workbook) -> WorkbookImageScan:
         columns=columns,
         url_counts=dict(url_counts),
     )
+
+
+def replace_workbook_image_urls(
+    workbook,
+    scan: WorkbookImageScan,
+    replacement_map: Mapping[str, str],
+) -> int:
+    sheet = workbook[scan.sheet_name]
+    replaced = 0
+
+    for image_column in scan.columns:
+        for row_index in range(DATA_START_ROW, sheet.max_row + 1):
+            cell = sheet.cell(row=row_index, column=image_column.index)
+            replacement = replacement_map.get(cell.value)
+            if replacement is None:
+                continue
+
+            cell.value = replacement
+            replaced += 1
+
+    return replaced
+
+
+def save_workbook_bytes(workbook) -> bytes:
+    output = BytesIO()
+    workbook.save(output)
+    return output.getvalue()
 
 
 def _cell_text(value) -> str:
