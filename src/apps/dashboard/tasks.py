@@ -1,6 +1,8 @@
 from celery import shared_task
 from django.core.exceptions import ObjectDoesNotExist
 
+from apps.export_app.spreadsheet_image_replace import process_spreadsheet_image_replace
+
 
 @shared_task
 def generate_product_task(product_id, background_task_id=None):
@@ -75,3 +77,39 @@ def complete_pod_text_task(product_id, base_seed=0):
 
     views._run_pod_text_completion(product_id, base_seed)
     return product_id
+
+
+@shared_task(time_limit=14400, soft_time_limit=14100)
+def run_spreadsheet_image_replace_task(background_task_id):
+    from apps.dashboard.background_tasks import mark_task_done, mark_task_failed, mark_task_running
+    from apps.dashboard.models import BackgroundTask
+
+    task = BackgroundTask.objects.get(id=background_task_id)
+    metadata = dict(task.metadata or {})
+    mark_task_running(task.id, current_step='正在处理表格图片')
+
+    try:
+        result = process_spreadsheet_image_replace(
+            input_path=metadata['input_path'],
+            original_filename=metadata.get('original_filename') or 'spreadsheet.xlsx',
+        )
+    except Exception as exc:
+        mark_task_failed(task.id, str(exc))
+        raise
+
+    metadata.update({
+        'output_path': str(result.output_path),
+        'output_filename': result.output_filename,
+        'matched_columns': result.columns,
+        'total_url_cells': result.total_url_cells,
+        'unique_url_count': result.unique_url_count,
+        'replacement_count': result.replacement_count,
+    })
+    BackgroundTask.objects.filter(id=task.id).update(
+        metadata=metadata,
+        total=result.unique_url_count,
+        completed=result.unique_url_count,
+        failed_count=0,
+    )
+    mark_task_done(task.id, result_url=f'/spreadsheet-image-replace/{task.id}/download/')
+    return task.id

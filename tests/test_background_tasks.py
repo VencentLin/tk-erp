@@ -26,6 +26,15 @@ class TestBackgroundTaskModel(TestCase):
         self.assertIn('bg-info', task.status_badge_class)
         self.assertEqual(task.task_type_label, '产品生成')
 
+        image_task = BackgroundTask.objects.create(
+            task_type=BackgroundTask.TYPE_SPREADSHEET_IMAGE_REPLACE,
+            status=BackgroundTask.STATUS_PENDING,
+            title='Spreadsheet image replacement',
+            total=3,
+        )
+
+        self.assertEqual(image_task.task_type_label, '表格图片替换')
+
     def test_background_task_percent_handles_zero_total(self):
         from apps.dashboard.models import BackgroundTask
 

@@ -2,9 +2,11 @@ import io
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
+from django.test import TestCase
 from apps.storage.easyimage import EasyImageUploadResult
 from openpyxl import Workbook
 from openpyxl import load_workbook
@@ -225,3 +227,73 @@ class TestSpreadsheetImageReplaceService(unittest.TestCase):
 
         assert "https://img.test/" in exc_info.value.url
         assert "download failed" in str(exc_info.value)
+
+
+class TestSpreadsheetImageReplaceTask(TestCase):
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.input_path = Path(self.tmpdir.name) / "input.xlsx"
+        build_listing_workbook().save(self.input_path)
+
+    def tearDown(self):
+        self.tmpdir.cleanup()
+
+    def test_task_marks_background_task_done_with_download_url(self):
+        from apps.dashboard.models import BackgroundTask
+        from apps.dashboard.tasks import run_spreadsheet_image_replace_task
+
+        task = BackgroundTask.objects.create(
+            task_type=BackgroundTask.TYPE_SPREADSHEET_IMAGE_REPLACE,
+            title="Replace images",
+            total=3,
+            metadata={
+                "input_path": str(self.input_path),
+                "original_filename": "input.xlsx",
+            },
+        )
+        output_path = Path(self.tmpdir.name) / "output.xlsx"
+        output_path.write_bytes(b"xlsx")
+        fake_result = SimpleNamespace(
+            output_path=output_path,
+            output_filename="output.xlsx",
+            total_url_cells=6,
+            unique_url_count=3,
+            replacement_count=6,
+            columns=[{"header": "main_image", "url_count": 2}],
+            replacements={
+                "https://img.test/main-a.jpg": "https://cdn.test/new-main.jpg",
+            },
+        )
+
+        with patch("apps.dashboard.tasks.process_spreadsheet_image_replace", return_value=fake_result):
+            returned = run_spreadsheet_image_replace_task.run(task.id)
+
+        task.refresh_from_db()
+        self.assertEqual(returned, task.id)
+        self.assertEqual(task.status, BackgroundTask.STATUS_DONE)
+        self.assertEqual(task.completed, 3)
+        self.assertEqual(task.result_url, f"/spreadsheet-image-replace/{task.id}/download/")
+        self.assertEqual(task.metadata["output_path"], str(output_path))
+        self.assertEqual(task.metadata["replacement_count"], 6)
+
+    def test_task_marks_background_task_failed(self):
+        from apps.dashboard.models import BackgroundTask
+        from apps.dashboard.tasks import run_spreadsheet_image_replace_task
+
+        task = BackgroundTask.objects.create(
+            task_type=BackgroundTask.TYPE_SPREADSHEET_IMAGE_REPLACE,
+            title="Replace images",
+            total=3,
+            metadata={
+                "input_path": str(self.input_path),
+                "original_filename": "input.xlsx",
+            },
+        )
+
+        with patch("apps.dashboard.tasks.process_spreadsheet_image_replace", side_effect=RuntimeError("boom")):
+            with self.assertRaises(RuntimeError):
+                run_spreadsheet_image_replace_task.run(task.id)
+
+        task.refresh_from_db()
+        self.assertEqual(task.status, BackgroundTask.STATUS_FAILED)
+        self.assertIn("boom", task.error_message)

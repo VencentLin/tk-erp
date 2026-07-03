@@ -8,12 +8,14 @@ class BackgroundTask(models.Model):
     TYPE_TEXT_BACKFILL = 'text_backfill'
     TYPE_TIKTOK_EXPORT = 'tiktok_export'
     TYPE_TIKTOK_VARIANT_REFRESH = 'tiktok_variant_refresh'
+    TYPE_SPREADSHEET_IMAGE_REPLACE = 'spreadsheet_image_replace'
     TASK_TYPE_CHOICES = [
         (TYPE_PRODUCT_GENERATION, '产品生成'),
         (TYPE_POD_GENERATION, 'POD 生成'),
         (TYPE_TEXT_BACKFILL, '文本补全'),
         (TYPE_TIKTOK_EXPORT, 'TikTok 导出'),
         (TYPE_TIKTOK_VARIANT_REFRESH, 'TikTok 图片变体刷新'),
+        (TYPE_SPREADSHEET_IMAGE_REPLACE, '表格图片替换'),
     ]
 
     STATUS_PENDING = 'pending'
