@@ -1615,7 +1615,10 @@ def spreadsheet_image_replace_download(request, task_id):
         id=task_id,
         task_type=BackgroundTask.TYPE_SPREADSHEET_IMAGE_REPLACE,
     )
-    can_filter_accounts = request.user.is_staff
+    can_filter_accounts = bool(
+        getattr(request.user, 'is_superuser', False)
+        or getattr(getattr(request.user, 'profile', None), 'role', '') == 'admin'
+    )
     if not can_filter_accounts and task.created_by_id != request.user.id:
         raise Http404
     if task.status != BackgroundTask.STATUS_DONE:
