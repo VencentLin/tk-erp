@@ -1,5 +1,5 @@
 """运营面板视图 — V2 分类驱动生成"""
-import json, io, threading, sys, os, random, time, re
+import json, io, threading, sys, os, random, time, re, uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 os.environ.setdefault('ORT_PROVIDERS', 'CPUExecutionProvider')
 
@@ -18,6 +18,8 @@ from django.core.paginator import Paginator
 from django.conf import settings
 from django.core.files.base import ContentFile
 from django.views.decorators.http import require_GET
+from django.utils import timezone
+from django.utils.text import get_valid_filename
 
 from apps.templates_app.models import TShirtTemplate, TikTokImageVariantSet, TikTokListingProfile
 from apps.products.models import Product, ProductSKU, ImageAsset
@@ -266,12 +268,34 @@ def _reopen_background_task_for_local_resume(job_file, data, jobs, user):
 
 staff_required = user_passes_test(lambda u: u.is_staff, login_url='/admin/login/')
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent.parent
+SPREADSHEET_IMAGE_REPLACE_INPUT_DIR = PROJECT_ROOT / 'src' / 'reports' / 'spreadsheet_image_replace' / 'inputs'
 _JOB_PROGRESS_DIRS = [
     PROJECT_ROOT / 'src' / 'reports' / 'pod_jobs',
     PROJECT_ROOT / 'src' / 'reports' / 'generation_jobs',
 ]
 CATEGORY_MD_DIR = Path(__file__).resolve().parent.parent / 'categories' / 'prompts'
 TEMPLATE_DIR = PROJECT_ROOT / 'data' / 'prompts' / 'base'
+
+
+def _save_spreadsheet_replace_upload(uploaded_file):
+    SPREADSHEET_IMAGE_REPLACE_INPUT_DIR.mkdir(parents=True, exist_ok=True)
+    original_name = Path(uploaded_file.name or 'input.xlsx').name
+    safe_name = get_valid_filename(original_name) or 'input.xlsx'
+    filename = f"{timezone.now().strftime('%Y%m%d%H%M%S')}_{uuid.uuid4().hex[:8]}_{safe_name}"
+    path = SPREADSHEET_IMAGE_REPLACE_INPUT_DIR / filename
+    with path.open('wb') as output:
+        for chunk in uploaded_file.chunks():
+            output.write(chunk)
+    return path
+
+
+def _recent_spreadsheet_replace_tasks(user):
+    tasks = BackgroundTask.objects.select_related('created_by').filter(
+        task_type=BackgroundTask.TYPE_SPREADSHEET_IMAGE_REPLACE,
+    )
+    if not getattr(user, 'is_staff', False):
+        tasks = tasks.filter(created_by=user)
+    return tasks.order_by('-created_at', '-id')[:20]
 
 # ============================================================
 # V6 Architecture — 固定 Prompt 组件
@@ -1546,6 +1570,40 @@ def background_task_detail_status(request, task_id):
     sync_celery_failures([task])
     return JsonResponse({
         'task': serialize_background_task(task),
+    })
+
+
+@staff_required
+def spreadsheet_image_replace(request):
+    if request.method == 'POST':
+        uploaded_file = request.FILES.get('file')
+        if not uploaded_file or Path(uploaded_file.name or '').suffix.lower() != '.xlsx':
+            messages.error(request, '请上传 .xlsx 文件')
+            return redirect('spreadsheet_image_replace')
+
+        input_path = _save_spreadsheet_replace_upload(uploaded_file)
+        task = BackgroundTask.objects.create(
+            task_type=BackgroundTask.TYPE_SPREADSHEET_IMAGE_REPLACE,
+            title=f'表格图片替换：{uploaded_file.name}',
+            total=0,
+            created_by=request.user,
+            metadata={
+                'input_path': str(input_path),
+                'original_filename': Path(uploaded_file.name).name,
+            },
+        )
+
+        from apps.dashboard.background_tasks import set_celery_task_id
+        from apps.dashboard.tasks import run_spreadsheet_image_replace_task
+
+        result = run_spreadsheet_image_replace_task.delay(task.id)
+        set_celery_task_id(task.id, result.id)
+        messages.success(request, '表格图片替换任务已创建')
+        return redirect('background_task_detail', task_id=task.id)
+
+    tasks = [serialize_background_task(task) for task in _recent_spreadsheet_replace_tasks(request.user)]
+    return render(request, 'dashboard/spreadsheet_image_replace.html', {
+        'tasks': tasks,
     })
 
 

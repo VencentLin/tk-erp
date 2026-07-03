@@ -47,6 +47,7 @@ urlpatterns = [
     path('tasks/status/', views.background_task_status, name='background_task_status'),
     path('tasks/<int:task_id>/', views.background_task_detail, name='background_task_detail'),
     path('tasks/<int:task_id>/status/', views.background_task_detail_status, name='background_task_detail_status'),
+    path('spreadsheet-image-replace/', views.spreadsheet_image_replace, name='spreadsheet_image_replace'),
 
     # Products
     path('products/', views.product_list, name='product_list'),

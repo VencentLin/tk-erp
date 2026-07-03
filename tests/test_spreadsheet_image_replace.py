@@ -6,6 +6,8 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
+from django.contrib.auth.models import User
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase
 from apps.storage.easyimage import EasyImageUploadResult
 from openpyxl import Workbook
@@ -339,3 +341,62 @@ class TestSpreadsheetImageReplaceTask(TestCase):
         task.refresh_from_db()
         self.assertEqual(task.status, BackgroundTask.STATUS_FAILED)
         self.assertIn("boom", task.error_message)
+
+
+class TestSpreadsheetImageReplaceViews(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_superuser(
+            username="admin",
+            email="admin@example.com",
+            password="password",
+        )
+        self.user.profile.role = "admin"
+        self.user.profile.save()
+        self.user.refresh_from_db()
+        self.client.force_login(self.user)
+
+    def _xlsx_upload(self):
+        buffer = io.BytesIO()
+        build_listing_workbook().save(buffer)
+        buffer.seek(0)
+        buffer.name = "input.xlsx"
+        return buffer
+
+    def test_upload_page_renders(self):
+        response = self.client.get("/spreadsheet-image-replace/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "表格图片替换")
+        self.assertContains(response, "xlsx")
+
+    def test_post_upload_creates_background_task_and_dispatches(self):
+        from apps.dashboard.models import BackgroundTask
+
+        with patch("apps.dashboard.tasks.run_spreadsheet_image_replace_task") as mocked_task:
+            mocked_task.delay.return_value.id = "celery-123"
+
+            response = self.client.post(
+                "/spreadsheet-image-replace/",
+                {"file": self._xlsx_upload()},
+            )
+
+        self.assertEqual(response.status_code, 302)
+        task = BackgroundTask.objects.get(task_type=BackgroundTask.TYPE_SPREADSHEET_IMAGE_REPLACE)
+        self.assertEqual(response["Location"], f"/tasks/{task.id}/")
+        self.assertTrue(Path(task.metadata["input_path"]).exists())
+        self.assertEqual(task.metadata["original_filename"], "input.xlsx")
+        mocked_task.delay.assert_called_once_with(task.id)
+
+    def test_post_upload_rejects_non_xlsx(self):
+        from apps.dashboard.models import BackgroundTask
+
+        upload = SimpleUploadedFile("bad.txt", b"not xlsx", content_type="text/plain")
+
+        response = self.client.post("/spreadsheet-image-replace/", {"file": upload})
+
+        self.assertEqual(response.status_code, 302)
+        self.assertFalse(
+            BackgroundTask.objects.filter(
+                task_type=BackgroundTask.TYPE_SPREADSHEET_IMAGE_REPLACE
+            ).exists()
+        )
