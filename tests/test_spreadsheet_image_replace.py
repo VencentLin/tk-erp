@@ -109,6 +109,27 @@ class TestSpreadsheetImageReplaceService:
         assert sheet["H6"].value == "SKU-A"
         assert workbook["HiddenAttr"]["A1"].value == "must stay"
 
+    def test_replace_image_urls_matches_stripped_scan_values(self):
+        from apps.export_app.spreadsheet_image_replace import (
+            replace_workbook_image_urls,
+            scan_workbook_image_urls,
+        )
+
+        workbook = build_listing_workbook()
+        sheet = workbook["Template"]
+        sheet["E6"] = "  https://img.test/main-a.jpg  "
+        scan = scan_workbook_image_urls(workbook)
+
+        replaced = replace_workbook_image_urls(
+            workbook,
+            scan,
+            {"https://img.test/main-a.jpg": "https://cdn.test/new-main.jpg"},
+        )
+
+        assert replaced == 2
+        assert sheet["E6"].value == "https://cdn.test/new-main.jpg"
+        assert sheet["E7"].value == "https://cdn.test/new-main.jpg"
+
     def test_save_workbook_bytes_preserves_other_sheets(self):
         from apps.export_app.spreadsheet_image_replace import save_workbook_bytes
 

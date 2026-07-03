@@ -97,7 +97,7 @@ def replace_workbook_image_urls(
     for image_column in scan.columns:
         for row_index in range(DATA_START_ROW, sheet.max_row + 1):
             cell = sheet.cell(row=row_index, column=image_column.index)
-            replacement = replacement_map.get(cell.value)
+            replacement = replacement_map.get(_cell_text(cell.value))
             if replacement is None:
                 continue
 
