@@ -276,6 +276,48 @@ class TestSpreadsheetImageReplaceTask(TestCase):
         self.assertEqual(task.metadata["output_path"], str(output_path))
         self.assertEqual(task.metadata["replacement_count"], 6)
 
+    def test_task_does_not_write_success_results_after_terminal_status(self):
+        from apps.dashboard.models import BackgroundTask
+        from apps.dashboard.tasks import run_spreadsheet_image_replace_task
+
+        task = BackgroundTask.objects.create(
+            task_type=BackgroundTask.TYPE_SPREADSHEET_IMAGE_REPLACE,
+            title="Replace images",
+            total=3,
+            metadata={
+                "input_path": str(self.input_path),
+                "original_filename": "input.xlsx",
+            },
+        )
+        output_path = Path(self.tmpdir.name) / "output.xlsx"
+        output_path.write_bytes(b"xlsx")
+        fake_result = SimpleNamespace(
+            output_path=output_path,
+            output_filename="output.xlsx",
+            total_url_cells=6,
+            unique_url_count=3,
+            replacement_count=6,
+            columns=[{"header": "main_image", "url_count": 2}],
+            replacements={
+                "https://img.test/main-a.jpg": "https://cdn.test/new-main.jpg",
+            },
+        )
+
+        def stop_task_then_return(*args, **kwargs):
+            BackgroundTask.objects.filter(id=task.id).update(status=BackgroundTask.STATUS_STOPPED)
+            return fake_result
+
+        with patch("apps.dashboard.tasks.process_spreadsheet_image_replace", side_effect=stop_task_then_return):
+            returned = run_spreadsheet_image_replace_task.run(task.id)
+
+        task.refresh_from_db()
+        self.assertEqual(returned, task.id)
+        self.assertEqual(task.status, BackgroundTask.STATUS_STOPPED)
+        self.assertEqual(task.completed, 0)
+        self.assertEqual(task.result_url, "")
+        self.assertNotIn("output_path", task.metadata)
+        self.assertNotIn("replacement_count", task.metadata)
+
     def test_task_marks_background_task_failed(self):
         from apps.dashboard.models import BackgroundTask
         from apps.dashboard.tasks import run_spreadsheet_image_replace_task

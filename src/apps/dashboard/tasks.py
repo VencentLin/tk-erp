@@ -105,11 +105,15 @@ def run_spreadsheet_image_replace_task(background_task_id):
         'unique_url_count': result.unique_url_count,
         'replacement_count': result.replacement_count,
     })
-    BackgroundTask.objects.filter(id=task.id).update(
+    updated = BackgroundTask.objects.filter(id=task.id).exclude(
+        status__in=BackgroundTask.TERMINAL_STATUSES
+    ).update(
         metadata=metadata,
         total=result.unique_url_count,
         completed=result.unique_url_count,
         failed_count=0,
     )
+    if not updated:
+        return task.id
     mark_task_done(task.id, result_url=f'/spreadsheet-image-replace/{task.id}/download/')
     return task.id
