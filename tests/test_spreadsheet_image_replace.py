@@ -1,6 +1,11 @@
 import io
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
 
 import pytest
+from apps.storage.easyimage import EasyImageUploadResult
 from openpyxl import Workbook
 from openpyxl import load_workbook
 
@@ -55,7 +60,18 @@ def build_listing_workbook():
     return workbook
 
 
-class TestSpreadsheetImageReplaceService:
+class TestSpreadsheetImageReplaceService(unittest.TestCase):
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self.tmpdir.cleanup()
+
+    def _write_temp_workbook(self, filename):
+        path = Path(self.tmpdir.name) / filename
+        build_listing_workbook().save(path)
+        return path
+
     def test_scan_finds_known_image_columns_including_size_chart(self):
         from apps.export_app.spreadsheet_image_replace import scan_workbook_image_urls
 
@@ -140,3 +156,72 @@ class TestSpreadsheetImageReplaceService:
         reloaded = load_workbook(io.BytesIO(data), data_only=False)
         assert "HiddenAttr" in reloaded.sheetnames
         assert reloaded["HiddenAttr"]["A1"].value == "must stay"
+
+    def test_process_workbook_uploads_each_unique_url_once_and_writes_output(self):
+        from apps.export_app.spreadsheet_image_replace import process_spreadsheet_image_replace
+
+        input_path = self._write_temp_workbook("input.xlsx")
+        output_dir = Path(self.tmpdir.name) / "out"
+        downloads = []
+        uploads = []
+
+        def fake_download(url):
+            downloads.append(url)
+            return b"original-image-bytes"
+
+        def fake_reencode(data, nonce):
+            return {
+                "data": b"new-image-bytes-" + nonce.encode("ascii"),
+                "content_type": "image/jpeg",
+                "extension": "jpg",
+                "sha256": nonce,
+            }
+
+        def fake_upload(data, filename, content_type):
+            uploads.append((data, filename, content_type))
+            return EasyImageUploadResult(
+                url=f"https://cdn.test/{filename}",
+                delete_url=f"https://cdn.test/delete/{filename}",
+            )
+
+        with (
+            patch("apps.export_app.spreadsheet_image_replace._download_image_bytes", side_effect=fake_download),
+            patch("apps.export_app.spreadsheet_image_replace.reencode_image_variant", side_effect=fake_reencode),
+            patch("apps.export_app.spreadsheet_image_replace.upload_image_bytes", side_effect=fake_upload),
+        ):
+            result = process_spreadsheet_image_replace(
+                input_path=input_path,
+                output_dir=output_dir,
+                original_filename="sample.xlsx",
+            )
+
+        assert len(downloads) == 3
+        assert len(uploads) == 3
+        assert result.unique_url_count == 3
+        assert result.total_url_cells == 6
+        assert result.replacement_count == 6
+        assert result.output_path.exists()
+
+        workbook = load_workbook(result.output_path)
+        sheet = workbook["Template"]
+        assert sheet["E6"].value.startswith("https://cdn.test/")
+        assert sheet["E6"].value == sheet["E7"].value
+        assert sheet["I6"].value == sheet["I7"].value
+
+    def test_process_workbook_reports_failing_url(self):
+        from apps.export_app.spreadsheet_image_replace import (
+            SpreadsheetImageReplaceError,
+            process_spreadsheet_image_replace,
+        )
+
+        input_path = self._write_temp_workbook("input.xlsx")
+
+        with patch(
+            "apps.export_app.spreadsheet_image_replace._download_image_bytes",
+            side_effect=RuntimeError("download failed"),
+        ):
+            with pytest.raises(SpreadsheetImageReplaceError) as exc_info:
+                process_spreadsheet_image_replace(input_path=input_path)
+
+        assert "https://img.test/" in exc_info.value.url
+        assert "download failed" in str(exc_info.value)
