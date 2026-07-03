@@ -443,3 +443,9 @@ class TestSpreadsheetImageReplaceViews(TestCase):
         response = self.client.get(f"/spreadsheet-image-replace/{task.id}/download/")
 
         self.assertEqual(response.status_code, 404)
+
+    def test_sidebar_links_to_spreadsheet_image_replace(self):
+        response = self.client.get("/products/")
+
+        self.assertContains(response, "/spreadsheet-image-replace/")
+        self.assertContains(response, "表格图片替换")

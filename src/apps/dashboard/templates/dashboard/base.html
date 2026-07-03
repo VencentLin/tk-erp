@@ -110,6 +110,9 @@
         <a href="{% url 'tiktok_export_job_list' %}" class="nav-link px-4 {% if request.resolver_match.url_name == 'tiktok_export_job_list' %}active{% endif %}" style="font-size:13px">
             <i class="bi bi-cloud-download"></i> <span>TikTok 导出记录</span>
         </a>
+        <a href="{% url 'spreadsheet_image_replace' %}" class="nav-link px-4 {% if request.resolver_match.url_name == 'spreadsheet_image_replace' %}active{% endif %}" style="font-size:13px">
+            <i class="bi bi-file-earmark-spreadsheet"></i> <span>表格图片替换</span>
+        </a>
         <div class="nav-section">系统</div>
         <a href="{% url 'user_list' %}" class="nav-link {% if 'user' in request.resolver_match.url_name %}active{% endif %}">
             <i class="bi bi-people"></i> <span>用户管理</span>
