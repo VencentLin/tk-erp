@@ -400,3 +400,46 @@ class TestSpreadsheetImageReplaceViews(TestCase):
                 task_type=BackgroundTask.TYPE_SPREADSHEET_IMAGE_REPLACE
             ).exists()
         )
+
+    def test_download_returns_output_file_for_owner(self):
+        from apps.dashboard.models import BackgroundTask
+
+        output_path = Path("src/reports/spreadsheet_image_replace/test-output.xlsx")
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_bytes(b"xlsx-data")
+        self.addCleanup(lambda: output_path.unlink(missing_ok=True))
+        task = BackgroundTask.objects.create(
+            task_type=BackgroundTask.TYPE_SPREADSHEET_IMAGE_REPLACE,
+            status=BackgroundTask.STATUS_DONE,
+            title="Done task",
+            created_by=self.user,
+            metadata={
+                "output_path": str(output_path),
+                "output_filename": "test-output.xlsx",
+            },
+        )
+
+        response = self.client.get(f"/spreadsheet-image-replace/{task.id}/download/")
+        self.addCleanup(response.close)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response["Content-Type"],
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+        self.assertIn("test-output.xlsx", response["Content-Disposition"])
+
+    def test_download_404_for_missing_or_unfinished_output(self):
+        from apps.dashboard.models import BackgroundTask
+
+        task = BackgroundTask.objects.create(
+            task_type=BackgroundTask.TYPE_SPREADSHEET_IMAGE_REPLACE,
+            status=BackgroundTask.STATUS_PENDING,
+            title="Pending task",
+            created_by=self.user,
+            metadata={},
+        )
+
+        response = self.client.get(f"/spreadsheet-image-replace/{task.id}/download/")
+
+        self.assertEqual(response.status_code, 404)

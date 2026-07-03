@@ -64,6 +64,21 @@
                 <tr><th>创建时间</th><td data-task-created>{{ task.created_at }}</td></tr>
                 <tr><th>完成时间</th><td data-task-completed>{{ task.completed_at|default:"-" }}</td></tr>
                 <tr><th>失败数量</th><td data-task-failed-count>{{ task.failed_count }}</td></tr>
+                {% if task.task_type == 'spreadsheet_image_replace' %}
+                <tr>
+                    <th>图片列</th>
+                    <td>
+                        {% for column in task.metadata.matched_columns %}
+                            <span class="badge bg-secondary me-1">{{ column.header }} ({{ column.url_count }})</span>
+                        {% empty %}
+                            -
+                        {% endfor %}
+                    </td>
+                </tr>
+                <tr><th>URL 单元格</th><td>{{ task.metadata.total_url_cells|default:"-" }}</td></tr>
+                <tr><th>唯一图片</th><td>{{ task.metadata.unique_url_count|default:"-" }}</td></tr>
+                <tr><th>替换数量</th><td>{{ task.metadata.replacement_count|default:"-" }}</td></tr>
+                {% endif %}
             </tbody>
         </table>
     </div>

@@ -10,7 +10,7 @@ from PIL import Image
 from django.shortcuts import render, redirect, get_object_or_404
 from django.contrib.auth.decorators import login_required, user_passes_test
 from django.contrib import messages
-from django.http import HttpResponse, JsonResponse
+from django.http import FileResponse, Http404, HttpResponse, JsonResponse
 from django.contrib.auth.models import User
 from django.db.models import Count, F, Q
 from django.db import close_old_connections
@@ -1605,6 +1605,37 @@ def spreadsheet_image_replace(request):
     return render(request, 'dashboard/spreadsheet_image_replace.html', {
         'tasks': tasks,
     })
+
+
+@staff_required
+@require_GET
+def spreadsheet_image_replace_download(request, task_id):
+    task = get_object_or_404(
+        BackgroundTask,
+        id=task_id,
+        task_type=BackgroundTask.TYPE_SPREADSHEET_IMAGE_REPLACE,
+    )
+    can_filter_accounts = request.user.is_staff
+    if not can_filter_accounts and task.created_by_id != request.user.id:
+        raise Http404
+    if task.status != BackgroundTask.STATUS_DONE:
+        raise Http404
+
+    metadata = task.metadata or {}
+    output_path_value = metadata.get('output_path')
+    if not output_path_value:
+        raise Http404
+    output_path = Path(output_path_value)
+    if not output_path.is_file():
+        raise Http404
+
+    filename = metadata.get('output_filename') or output_path.name
+    return FileResponse(
+        output_path.open('rb'),
+        as_attachment=True,
+        filename=filename,
+        content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    )
 
 
 # ============================================================
