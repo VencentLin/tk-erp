@@ -3,6 +3,8 @@ import random
 import re
 from typing import Tuple
 
+from apps.generation.pod_text import remove_text_marker
+
 # POD 核心产品定义：独立的流行视觉符号 / logo-like 图案 / 表情包 / 装饰图案
 POD_PRINT_SYSTEM_PROMPT = (
     'Create one standalone print-ready graphic artwork. '
@@ -12,6 +14,18 @@ POD_PRINT_SYSTEM_PROMPT = (
     'Avoid making every design cute, kawaii, childish, or mascot-like. '
     'Frames and borders are optional, not default. '
     'No readable text, no letters, no brand names. '
+    'No clothing, no t-shirt, no apparel mockup, no product photo, no scene. '
+    'Do not show the artwork printed on anything. '
+    'Flat print-ready graphic with clean edges, suitable for screen print or DTG. '
+    'Centered isolated artwork, removable background.'
+)
+
+POD_PRINT_TEXT_SYSTEM_PROMPT = (
+    'Create one standalone print-ready graphic artwork for a t-shirt chest print. '
+    'The design can be a trending emblem, abstract logo mark, streetwear symbol, '
+    'vintage badge, sticker-style graphic, or bold decorative mark. '
+    'Do not generate any letters or readable text. Leave clean space near the top for real text added later. '
+    'No brand names unless explicitly requested. '
     'No clothing, no t-shirt, no apparel mockup, no product photo, no scene. '
     'Do not show the artwork printed on anything. '
     'Flat print-ready graphic with clean edges, suitable for screen print or DTG. '
@@ -177,6 +191,8 @@ def build_random_print_prompt(preset, seed: int = None) -> Tuple[str, str, dict]
         (positive_prompt, negative_prompt, metadata)
     """
     rng = random.Random(seed) if seed is not None else random.Random()
+    requested_text_mode = getattr(preset, 'text_mode', 'no_text') or 'no_text'
+    text_mode = 'no_text'
 
     # 解析 .md VARIATION POOL
     md_pool = _parse_variation_pool_md(preset.content)
@@ -199,18 +215,34 @@ def build_random_print_prompt(preset, seed: int = None) -> Tuple[str, str, dict]
     base_description = re.sub(r'##\s*VARIATION\s*POOL\s*\n.*?(?=\n##|\Z)', '', base_description, flags=re.DOTALL | re.IGNORECASE)
     base_description = re.sub(r'##\s*NEGATIVE\s*\n.*$', '', base_description, flags=re.DOTALL | re.IGNORECASE)
     base_description = base_description.strip()
+    if requested_text_mode in {'text', 'mixed'}:
+        base_description = remove_text_marker(base_description)
+    text_phrase = ''
     base_description = _sanitize_tshirt_words(base_description)
 
     # Build positive prompt
-    positive = (
-        f'{POD_PRINT_SYSTEM_PROMPT}\n\n'
-        f'{base_description}\n'
-        f'theme: {chosen_theme}\n'
-        f'color palette: {chosen_palette}\n'
-        f'composition: {chosen_composition}\n'
-        f'elements: {chosen_elements}\n'
-        f'style: {chosen_style}'
-    )
+    system_prompt = POD_PRINT_TEXT_SYSTEM_PROMPT if text_mode in {'text', 'mixed'} else POD_PRINT_SYSTEM_PROMPT
+    if text_phrase:
+        positive = (
+            f'{system_prompt}\n\n'
+            f'{base_description}\n'
+            f'text handling: No readable text in the generated image; leave clean space for a real font overlay.\n'
+            f'theme: {chosen_theme}\n'
+            f'color palette: {chosen_palette}\n'
+            f'composition: {chosen_composition}\n'
+            f'elements: {chosen_elements}\n'
+            f'style: {chosen_style}'
+        )
+    else:
+        positive = (
+            f'{system_prompt}\n\n'
+            f'{base_description}\n'
+            f'theme: {chosen_theme}\n'
+            f'color palette: {chosen_palette}\n'
+            f'composition: {chosen_composition}\n'
+            f'elements: {chosen_elements}\n'
+            f'style: {chosen_style}'
+        )
 
     # Negative prompt — 强制禁止 T 恤/衣服/商品图
     negative = preset.negative_prompt or ''
@@ -221,14 +253,22 @@ def build_random_print_prompt(preset, seed: int = None) -> Tuple[str, str, dict]
         'rectangular background', 'white rectangle', 'poster', 'frame',
         'printed on shirt', 'model', 'wardrobe',
         'perfect oval frame', 'repeated oval badge', 'circular seal', 'rectangular card',
-        'text', 'letters', 'words', 'typography', 'watermark',
         'brand logo', 'readable logo text', 'company logo', 'brand name',
         'human', 'face', 'body', 'hand',
         '3d', 'embroidery', 'patch', 'pocket',
     ]
+    if text_mode == 'no_text':
+        required_negatives.extend(['text', 'letters', 'words', 'typography', 'watermark'])
+    else:
+        required_negatives.extend([
+            'extra letters', 'misspelled text', 'gibberish text',
+            'random glyphs', 'fake alphabet', 'unreadable text',
+        ])
+    negative_parts = {part.strip().lower() for part in negative.split(',') if part.strip()}
     for kw in required_negatives:
-        if kw not in negative.lower():
+        if kw.lower() not in negative_parts:
             negative += f', {kw}'
+            negative_parts.add(kw.lower())
     negative = negative.strip(', ')
 
     metadata = {
@@ -239,6 +279,10 @@ def build_random_print_prompt(preset, seed: int = None) -> Tuple[str, str, dict]
         'style': chosen_style,
         'seed': seed,
         'pool_source': 'md' if md_pool else 'default',
+        'text_mode': text_mode,
+        'requested_text_mode': requested_text_mode,
+        'text_phrase': text_phrase,
+        'text_render_mode': 'disabled',
     }
 
     return positive, negative, metadata

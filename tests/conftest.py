@@ -33,9 +33,11 @@ if not settings.configured:
             'apps.products',
             'apps.generation',
             'apps.export_app',
+            'apps.dashboard',
         ],
         DEFAULT_AUTO_FIELD='django.db.models.BigAutoField',
         SECRET_KEY='test-secret',
+        ROOT_URLCONF='config.urls',
         MIDDLEWARE=[
             'django.middleware.security.SecurityMiddleware',
             'django.contrib.sessions.middleware.SessionMiddleware',

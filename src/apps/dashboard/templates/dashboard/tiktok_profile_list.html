@@ -1,0 +1,107 @@
+{% extends 'dashboard/base.html' %}
+{% block title %}TikTok 上架配置{% endblock %}
+{% block content %}
+<div class="d-flex justify-content-between align-items-center mb-3">
+    <h5 class="mb-0"><i class="bi bi-file-earmark-spreadsheet"></i> TikTok 上架配置</h5>
+    <div class="d-flex gap-2">
+        <a href="{% url 'background_task_list' %}" class="btn btn-outline-primary rounded-pill btn-sm">
+            <i class="bi bi-list-task"></i> 后台任务
+        </a>
+        <a href="{% url 'tiktok_profile_create' %}" class="btn btn-primary rounded-pill btn-sm">
+            <i class="bi bi-plus-lg"></i> 新建配置
+        </a>
+    </div>
+</div>
+<p class="text-muted small">管理 TikTok XLSX 导出时使用的固定字段和图片变体。</p>
+
+{% if profiles %}
+<div class="table-responsive">
+<table class="table table-hover table-sm align-middle">
+    <thead class="table-light">
+        <tr>
+            <th>名称</th>
+            <th>国家</th>
+            <th>类目</th>
+            <th>价格</th>
+            <th>库存</th>
+            <th>尺码</th>
+            <th>图片变体</th>
+            <th>启用状态</th>
+            <th style="width:180px"></th>
+        </tr>
+    </thead>
+    <tbody>
+    {% for p in profiles %}
+        <tr>
+            <td><strong>{{ p.name }}</strong></td>
+            <td>{% if p.country %}<span class="badge bg-info">{{ p.country.code }}</span>{% else %}<span class="badge bg-warning text-dark">未设置</span>{% endif %}</td>
+            <td>{{ p.category }}</td>
+            <td>{{ p.retail_price }}</td>
+            <td>{{ p.quantity }}</td>
+            <td>{{ p.size_values }}</td>
+            <td>
+                {% if p.image_variant_status == 'Ready' %}
+                <span class="badge bg-success">已就绪</span>
+                {% elif p.image_variant_status == 'Refreshing' %}
+                <span class="badge bg-info">刷新中</span>
+                {% with progress=p.image_variant_progress %}
+                <div class="small text-muted mt-1">
+                    {{ progress.completed }} / {{ progress.total }}
+                    {% if progress.current_field %}<span class="ms-1">当前: {{ progress.current_field }}</span>{% else %}<span class="ms-1">等待执行</span>{% endif %}
+                </div>
+                <div class="progress mt-1" style="height:6px;min-width:120px;">
+                    <div class="progress-bar" role="progressbar" style="width: {{ progress.percent }}%;"></div>
+                </div>
+                {% endwith %}
+                {% elif p.image_variant_status == 'Failed' %}
+                <span class="badge bg-danger">失败</span>
+                {% else %}
+                <span class="badge bg-warning text-dark">未准备</span>
+                {% endif %}
+            </td>
+            <td>{% if p.is_active %}<span class="badge bg-success">启用</span>{% else %}<span class="badge bg-secondary">停用</span>{% endif %}</td>
+            <td class="text-end">
+                <form method="post" action="{% url 'tiktok_profile_refresh_variants' p.id %}" style="display:inline;">
+                    {% csrf_token %}
+                    <button type="submit" class="btn btn-sm btn-outline-success" title="刷新图片变体"><i class="bi bi-arrow-repeat"></i></button>
+                </form>
+                <form method="post" action="{% url 'tiktok_profile_allow_variant_cleanup' p.id %}" style="display:inline;">
+                    {% csrf_token %}
+                    <button type="submit" class="btn btn-sm btn-outline-warning" title="允许清理已用变体"><i class="bi bi-check2-circle"></i></button>
+                </form>
+                <a href="{% url 'tiktok_profile_edit' p.id %}" class="btn btn-sm btn-outline-secondary" title="编辑"><i class="bi bi-pencil"></i></a>
+                <a href="{% url 'tiktok_profile_copy' p.id %}" class="btn btn-sm btn-outline-info" title="复制"><i class="bi bi-copy"></i></a>
+                <a href="{% url 'tiktok_profile_delete' p.id %}" class="btn btn-sm btn-outline-danger" title="删除"><i class="bi bi-trash"></i></a>
+            </td>
+        </tr>
+    {% endfor %}
+    </tbody>
+</table>
+</div>
+{% else %}
+<div class="text-center py-5 text-muted">
+    <i class="bi bi-file-earmark-spreadsheet fs-1"></i>
+    <p class="mt-2">还没有 TikTok 上架配置。</p>
+</div>
+{% endif %}
+{% if has_refreshing_variants %}
+<script>
+(function() {
+    const statusUrl = "{% url 'background_task_status' %}";
+    const timer = setInterval(async function() {
+        try {
+            const response = await fetch(statusUrl, {headers: {'X-Requested-With': 'fetch'}});
+            if (!response.ok) return;
+            const payload = await response.json();
+            const hasVariantRefresh = payload.tasks.some((task) => task.task_type === 'tiktok_variant_refresh' && task.active);
+            if (!hasVariantRefresh) {
+                clearInterval(timer);
+                window.location.reload();
+            }
+        } catch (error) {
+        }
+    }, 2000);
+})();
+</script>
+{% endif %}
+{% endblock %}

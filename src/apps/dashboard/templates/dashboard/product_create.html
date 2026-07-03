@@ -133,7 +133,7 @@
         <div class="col-lg-3">
             <div class="card border-0 shadow-sm h-100" style="border-radius:12px;"><div class="card-body text-center">
                 <h6 class="mb-3">🔢 数量</h6>
-                <input type="number" name="count" value="1" min="1" max="1000" class="form-control mb-3" style="width:80px;margin:0 auto;">
+                <input type="number" name="count" value="1" min="1" max="3000" class="form-control mb-3" style="width:80px;margin:0 auto;">
                 <button type="submit" class="btn btn-primary btn-lg rounded-pill w-100" onclick="return validateForm()"><i class="bi bi-stars"></i> 创建并生成</button>
                 <small class="text-muted mt-2 d-block" id="countHint">
                     {% if mode == 'pod' %}每个选中印花 × 数量 = 总产品数{% else %}每个分类 × 数量 = 总产品数{% endif %}

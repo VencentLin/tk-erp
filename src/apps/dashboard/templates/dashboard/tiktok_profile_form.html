@@ -1,0 +1,143 @@
+{% extends 'dashboard/base.html' %}
+{% block title %}{% if is_create %}新建 TikTok 配置{% else %}编辑 {{ p.name }}{% endif %}{% endblock %}
+{% block content %}
+{% with p=profile %}
+<div class="d-flex align-items-center mb-3">
+    <a href="{% url 'tiktok_profile_list' %}" class="btn btn-sm btn-outline-secondary me-2"><i class="bi bi-arrow-left"></i></a>
+    <h5 class="mb-0">{% if is_create %}新建 TikTok 上架配置{% else %}编辑 "{{ p.name }}"{% endif %}</h5>
+</div>
+
+<form method="post">
+{% csrf_token %}
+<div class="card mb-3">
+    <div class="card-header fw-bold">基本信息</div>
+    <div class="card-body">
+        <div class="row g-2">
+            <div class="col-md-3"><label class="form-label small">名称</label><input type="text" name="name" class="form-control form-control-sm" value="{% if p %}{{ p.name }}{% endif %}" required></div>
+            <div class="col-md-3"><label class="form-label small">国家 (Country)</label><select name="country" class="form-select form-select-sm"><option value="">-- 未选择 --</option>{% for c in countries %}<option value="{{ c.id }}" {% if p and p.country_id == c.id %}selected{% endif %}>{{ c.code }} - {{ c.name }}</option>{% endfor %}</select></div>
+            <div class="col-md-3"><label class="form-label small">Category</label><select name="category" id="tiktok-category" class="form-select form-select-sm">{% for opt in tiktok_options.category %}<option value="{{ opt }}" {% if p and p.category == opt %}selected{% elif not p and opt == "Men's Tops/T-shirts" %}selected{% endif %}>{{ opt }}</option>{% endfor %}</select></div>
+            <div class="col-md-3"><label class="form-label small">Brand</label><select name="brand" class="form-select form-select-sm">{% for opt in tiktok_options.brand %}<option value="{{ opt }}" {% if p and p.brand == opt %}selected{% elif not p and opt == "No brand" %}selected{% endif %}>{{ opt }}</option>{% endfor %}</select></div>
+        </div>
+        <div class="mt-2"><label class="form-label small">Product Description</label><textarea name="product_description" class="form-control form-control-sm" rows="2">{% if p %}{{ p.product_description }}{% endif %}</textarea></div>
+    </div>
+</div>
+
+<div class="card mb-3">
+    <div class="card-header fw-bold">变体</div>
+    <div class="card-body">
+        <div class="row g-2">
+            <div class="col-md-4"><label class="form-label small">Primary Variation Name</label><input type="text" name="primary_variation_name" class="form-control form-control-sm" value="{% if p %}{{ p.primary_variation_name }}{% else %}COLOR{% endif %}"></div>
+            <div class="col-md-4"><label class="form-label small">Primary Variation Value</label><input type="text" name="primary_variation_value" class="form-control form-control-sm" value="{% if p %}{{ p.primary_variation_value }}{% else %}Default{% endif %}"></div>
+            <div class="col-md-4"><label class="form-label small">Primary Variation Image URL</label><input type="url" name="primary_variation_image" class="form-control form-control-sm" value="{% if p %}{{ p.primary_variation_image }}{% endif %}"></div>
+        </div>
+        <div class="row g-2 mt-2">
+            <div class="col-md-4"><label class="form-label small">Secondary Variation Name</label><input type="text" name="secondary_variation_name" class="form-control form-control-sm" value="{% if p %}{{ p.secondary_variation_name }}{% else %}SIZE{% endif %}"></div>
+            <div class="col-md-8"><label class="form-label small">尺码列表 (逗号分隔)</label><input type="text" name="size_values" class="form-control form-control-sm" value="{% if p %}{{ p.size_values }}{% else %}S,M,L,XL,2XL,3XL,4XL{% endif %}"></div>
+        </div>
+    </div>
+</div>
+
+<div class="card mb-3">
+    <div class="card-header fw-bold">图片 URL (2-9)</div>
+    <div class="card-body">
+        <div class="row g-2">
+            <div class="col-md-3"><label class="form-label small">Image 2</label><input type="url" name="image_2" class="form-control form-control-sm" value="{% if p %}{{ p.image_2 }}{% endif %}"></div>
+            <div class="col-md-3"><label class="form-label small">Image 3</label><input type="url" name="image_3" class="form-control form-control-sm" value="{% if p %}{{ p.image_3 }}{% endif %}"></div>
+            <div class="col-md-3"><label class="form-label small">Image 4</label><input type="url" name="image_4" class="form-control form-control-sm" value="{% if p %}{{ p.image_4 }}{% endif %}"></div>
+            <div class="col-md-3"><label class="form-label small">Image 5</label><input type="url" name="image_5" class="form-control form-control-sm" value="{% if p %}{{ p.image_5 }}{% endif %}"></div>
+        </div>
+        <div class="row g-2 mt-2">
+            <div class="col-md-3"><label class="form-label small">Image 6</label><input type="url" name="image_6" class="form-control form-control-sm" value="{% if p %}{{ p.image_6 }}{% endif %}"></div>
+            <div class="col-md-3"><label class="form-label small">Image 7</label><input type="url" name="image_7" class="form-control form-control-sm" value="{% if p %}{{ p.image_7 }}{% endif %}"></div>
+            <div class="col-md-3"><label class="form-label small">Image 8</label><input type="url" name="image_8" class="form-control form-control-sm" value="{% if p %}{{ p.image_8 }}{% endif %}"></div>
+            <div class="col-md-3"><label class="form-label small">Image 9</label><input type="url" name="image_9" class="form-control form-control-sm" value="{% if p %}{{ p.image_9 }}{% endif %}"></div>
+        </div>
+    </div>
+</div>
+
+<div class="card mb-3">
+    <div class="card-header fw-bold">价格 / 库存 / 物流</div>
+    <div class="card-body">
+        <div class="row g-2">
+            <div class="col-md-3"><label class="form-label small">Retail Price</label><input type="number" step="0.01" name="retail_price" class="form-control form-control-sm" value="{% if p %}{{ p.retail_price }}{% else %}300{% endif %}"></div>
+            <div class="col-md-3"><label class="form-label small">Quantity</label><input type="number" name="quantity" class="form-control form-control-sm" value="{% if p %}{{ p.quantity }}{% else %}200{% endif %}"></div>
+            <div class="col-md-3"><label class="form-label small">SKU Prefix</label><input type="text" name="seller_sku_prefix" class="form-control form-control-sm" value="{% if p %}{{ p.seller_sku_prefix }}{% endif %}" placeholder="留空自动生成"></div>
+        </div>
+        <div class="row g-2 mt-2">
+            <div class="col-md-3"><label class="form-label small">Weight (g)</label><input type="number" step="0.01" name="package_weight_g" class="form-control form-control-sm" value="{% if p %}{{ p.package_weight_g }}{% else %}200{% endif %}"></div>
+            <div class="col-md-3"><label class="form-label small">Length (cm)</label><input type="number" step="0.01" name="package_length_cm" class="form-control form-control-sm" value="{% if p %}{{ p.package_length_cm }}{% else %}10{% endif %}"></div>
+            <div class="col-md-3"><label class="form-label small">Width (cm)</label><input type="number" step="0.01" name="package_width_cm" class="form-control form-control-sm" value="{% if p %}{{ p.package_width_cm }}{% else %}10{% endif %}"></div>
+            <div class="col-md-3"><label class="form-label small">Height (cm)</label><input type="number" step="0.01" name="package_height_cm" class="form-control form-control-sm" value="{% if p %}{{ p.package_height_cm }}{% else %}5{% endif %}"></div>
+        </div>
+        <div class="mt-2"><label class="form-label small">Delivery Options</label><textarea name="delivery" class="form-control form-control-sm" rows="2">{% if p %}{{ p.delivery }}{% else %}The delivery options for this product are the same as the delivery options for the shop.  {% endif %}</textarea></div>
+    </div>
+</div>
+
+<div class="card mb-3">
+    <div class="card-header fw-bold">其他</div>
+    <div class="card-body">
+        <div class="row g-2">
+            <div class="col-md-4"><label class="form-label small">COD</label><select name="cod" class="form-select form-select-sm">{% for opt in tiktok_options.cod %}<option value="{{ opt }}" {% if p and p.cod == opt %}selected{% elif not p and opt == 'Y' %}selected{% endif %}>{{ opt }}</option>{% endfor %}</select></div>
+            <div class="col-md-4"><label class="form-label small">Size Chart URL</label><input type="url" name="size_chart" class="form-control form-control-sm" value="{% if p %}{{ p.size_chart }}{% endif %}"></div>
+        </div>
+    </div>
+</div>
+
+<div class="card mb-3">
+    <div class="card-header fw-bold">商品属性</div>
+    <div class="card-body">
+        <div class="row g-2">
+            <div class="col-md-3"><label class="form-label small">Materials</label><select name="materials" data-tiktok-attr="materials" class="form-select form-select-sm">{% for opt in tiktok_options.materials %}<option value="{{ opt }}" {% if p and p.materials == opt %}selected{% elif not p and opt == 'Cotton' %}selected{% endif %}>{{ opt }}</option>{% endfor %}</select></div>
+            <div class="col-md-3"><label class="form-label small">Pattern</label><select name="pattern" data-tiktok-attr="pattern" class="form-select form-select-sm">{% for opt in tiktok_options.pattern %}<option value="{{ opt }}" {% if p and p.pattern == opt %}selected{% elif not p and opt == 'Digital Print' %}selected{% endif %}>{{ opt }}</option>{% endfor %}</select></div>
+            <div class="col-md-3"><label class="form-label small">Neckline</label><select name="neckline" data-tiktok-attr="neckline" class="form-select form-select-sm">{% for opt in tiktok_options.neckline %}<option value="{{ opt }}" {% if p and p.neckline == opt %}selected{% elif not p and opt == 'Crew Neck' %}selected{% endif %}>{{ opt }}</option>{% endfor %}</select></div>
+            <div class="col-md-3"><label class="form-label small">Sleeve Length</label><select name="sleeve_length" data-tiktok-attr="sleeve_length" class="form-select form-select-sm">{% for opt in tiktok_options.sleeve_length %}<option value="{{ opt }}" {% if p and p.sleeve_length == opt %}selected{% elif not p and opt == '3/4 Sleeve' %}selected{% endif %}>{{ opt }}</option>{% endfor %}</select></div>
+        </div>
+        <div class="row g-2 mt-2">
+            <div class="col-md-3"><label class="form-label small">Season</label><select name="season" data-tiktok-attr="season" class="form-select form-select-sm">{% for opt in tiktok_options.season %}<option value="{{ opt }}" {% if p and p.season == opt %}selected{% elif not p and opt == 'All Seasons' %}selected{% endif %}>{{ opt }}</option>{% endfor %}</select></div>
+            <div class="col-md-3"><label class="form-label small">Style</label><select name="style" data-tiktok-attr="style" class="form-select form-select-sm">{% for opt in tiktok_options.style %}<option value="{{ opt }}" {% if p and p.style == opt %}selected{% elif not p and opt == 'Basic' %}selected{% endif %}>{{ opt }}</option>{% endfor %}</select></div>
+            <div class="col-md-3"><label class="form-label small">Fit</label><select name="fit" data-tiktok-attr="fit" class="form-select form-select-sm">{% for opt in tiktok_options.fit %}<option value="{{ opt }}" {% if p and p.fit == opt %}selected{% elif not p and opt == 'Fitted' %}selected{% endif %}>{{ opt }}</option>{% endfor %}</select></div>
+            <div class="col-md-3"><label class="form-label small">Stretch</label>{% if tiktok_options.stretch %}<select name="stretch" class="form-select form-select-sm"><option value=""></option>{% for opt in tiktok_options.stretch %}<option value="{{ opt }}" {% if p and p.stretch == opt %}selected{% endif %}>{{ opt }}</option>{% endfor %}</select>{% else %}<input type="text" name="stretch" class="form-control form-control-sm" value="{% if p %}{{ p.stretch }}{% endif %}">{% endif %}</div>
+        </div>
+        <div class="row g-2 mt-2">
+            <div class="col-md-6"><label class="form-label small">Washing Instructions</label>{% if tiktok_options.washing_instructions %}<select name="washing_instructions" class="form-select form-select-sm">{% for opt in tiktok_options.washing_instructions %}<option value="{{ opt }}" {% if p and p.washing_instructions == opt %}selected{% elif not p and opt == 'Machine Washable' %}selected{% endif %}>{{ opt }}</option>{% endfor %}</select>{% else %}<input type="text" name="washing_instructions" class="form-control form-control-sm" value="{% if p %}{{ p.washing_instructions }}{% else %}Machine Washable{% endif %}">{% endif %}</div>
+            <div class="col-md-6"><label class="form-label small">Waist Height</label>{% if tiktok_options.waist_height %}<select name="waist_height" class="form-select form-select-sm"><option value=""></option>{% for opt in tiktok_options.waist_height %}<option value="{{ opt }}" {% if p and p.waist_height == opt %}selected{% endif %}>{{ opt }}</option>{% endfor %}</select>{% else %}<input type="text" name="waist_height" class="form-control form-control-sm" value="{% if p %}{{ p.waist_height }}{% endif %}">{% endif %}</div>
+        </div>
+    </div>
+</div>
+
+<div class="mb-3"><label class="form-check-label small"><input type="checkbox" name="is_active" class="form-check-input" {% if not p or p.is_active %}checked{% endif %}> 启用</label></div>
+
+<button type="submit" class="btn btn-primary rounded-pill"><i class="bi bi-check-lg"></i> 保存</button>
+<a href="{% url 'tiktok_profile_list' %}" class="btn btn-outline-secondary rounded-pill">取消</a>
+</form>
+{{ tiktok_options.all_attribute_options|json_script:"tiktok-attribute-options" }}
+<script>
+(function() {
+    const category = document.getElementById('tiktok-category');
+    const dataEl = document.getElementById('tiktok-attribute-options');
+    if (!category || !dataEl) return;
+    const allOptions = JSON.parse(dataEl.textContent || '{}');
+    const fields = ['materials', 'pattern', 'neckline', 'sleeve_length', 'season', 'style', 'fit'];
+    function refreshSelect(select, values) {
+        const current = select.value;
+        select.innerHTML = '';
+        values.forEach(function(value) {
+            const option = document.createElement('option');
+            option.value = value;
+            option.textContent = value;
+            if (value === current) option.selected = true;
+            select.appendChild(option);
+        });
+        if (!select.value && select.options.length) select.options[0].selected = true;
+    }
+    category.addEventListener('change', function() {
+        const selected = allOptions[category.value] || {};
+        fields.forEach(function(field) {
+            const select = document.querySelector('[data-tiktok-attr="' + field + '"]');
+            if (select && selected[field]) refreshSelect(select, selected[field]);
+        });
+    });
+})();
+</script>
+{% endwith %}
+{% endblock %}

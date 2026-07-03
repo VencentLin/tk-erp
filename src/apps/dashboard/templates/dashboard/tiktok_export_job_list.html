@@ -1,0 +1,137 @@
+{% extends 'dashboard/base.html' %}
+{% block title %}TikTok 导出记录{% endblock %}
+{% block content %}
+<div class="topbar">
+    <h5><i class="bi bi-cloud-download"></i> TikTok 导出记录</h5>
+    <div class="d-flex gap-2">
+        <a href="{% url 'background_task_list' %}" class="btn btn-sm btn-outline-primary rounded-pill">
+            <i class="bi bi-list-task"></i> 后台任务
+        </a>
+        <a href="{% url 'product_list' %}" class="btn btn-sm btn-outline-secondary rounded-pill">
+            <i class="bi bi-arrow-left"></i> 产品库
+        </a>
+    </div>
+</div>
+
+<div class="row g-3 mb-3">
+    <div class="col-md-3">
+        <div class="stat-card">
+            <div class="icon bg-primary-subtle text-primary"><i class="bi bi-list-task"></i></div>
+            <div><div class="value">{{ total_count }}</div><div class="label">全部任务</div></div>
+        </div>
+    </div>
+    <div class="col-md-3">
+        <div class="stat-card">
+            <div class="icon bg-info-subtle text-info"><i class="bi bi-hourglass-split"></i></div>
+            <div><div class="value">{{ active_count }}</div><div class="label">进行中</div></div>
+        </div>
+    </div>
+    <div class="col-md-3">
+        <div class="stat-card">
+            <div class="icon bg-success-subtle text-success"><i class="bi bi-check2-circle"></i></div>
+            <div><div class="value">{{ done_count }}</div><div class="label">已完成</div></div>
+        </div>
+    </div>
+    <div class="col-md-3">
+        <div class="stat-card">
+            <div class="icon bg-danger-subtle text-danger"><i class="bi bi-exclamation-triangle"></i></div>
+            <div><div class="value">{{ failed_count }}</div><div class="label">失败</div></div>
+        </div>
+    </div>
+</div>
+
+<div class="card-table">
+    <div class="card-header">
+        <h6>导出文件</h6>
+        {% if has_active_jobs %}
+        <span class="text-muted small">正在跟踪后台任务进度</span>
+        {% endif %}
+    </div>
+    <div class="table-responsive">
+        <table class="table table-hover align-middle">
+            <thead>
+                <tr>
+                    <th>文件名</th>
+                    <th>状态</th>
+                    <th>产品数</th>
+                    <th>配置</th>
+                    <th>创建人</th>
+                    <th>创建时间</th>
+                    <th>完成时间</th>
+                    <th class="text-end">操作</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for job in jobs %}
+                <tr>
+                    <td><strong>{{ job.display_filename }}</strong></td>
+                    <td><span class="badge {{ job.status_badge_class }}">{{ job.status_label }}</span></td>
+                    <td>{{ job.product_count }}</td>
+                    <td>{% if job.profile %}{{ job.profile.name }}{% else %}<span class="text-muted">-</span>{% endif %}</td>
+                    <td>{% if job.created_by %}{{ job.created_by.username }}{% else %}<span class="text-muted">-</span>{% endif %}</td>
+                    <td>{{ job.created_at|date:'Y-m-d H:i:s' }}</td>
+                    <td>{% if job.completed_at %}{{ job.completed_at|date:'Y-m-d H:i:s' }}{% else %}<span class="text-muted">-</span>{% endif %}</td>
+                    <td class="text-end">
+                        {% if job.can_download %}
+                        <a href="{% url 'tiktok_export_job_download' job.id %}" class="btn btn-sm btn-success rounded-pill">
+                            <i class="bi bi-download"></i> 下载 XLSX
+                        </a>
+                        {% elif job.error_message %}
+                        <span class="text-danger small" title="{{ job.error_message }}">查看错误</span>
+                        {% else %}
+                        <span class="text-muted small">等待生成</span>
+                        {% endif %}
+                    </td>
+                </tr>
+                {% empty %}
+                <tr>
+                    <td colspan="8" class="text-center py-5 text-muted">
+                        <i class="bi bi-inbox fs-1"></i>
+                        <p class="mt-2 mb-0">还没有 TikTok 导出记录。</p>
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% if paginator.num_pages > 1 %}
+    <div class="d-flex align-items-center justify-content-between px-3 py-2 border-top">
+        <div class="text-muted small">第 {{ page_obj.number }} / {{ paginator.num_pages }} 页</div>
+        <nav>
+            <ul class="pagination pagination-sm mb-0">
+                {% if page_obj.has_previous %}
+                <li class="page-item"><a class="page-link" href="?page={{ page_obj.previous_page_number }}">上一页</a></li>
+                {% else %}
+                <li class="page-item disabled"><span class="page-link">上一页</span></li>
+                {% endif %}
+                {% if page_obj.has_next %}
+                <li class="page-item"><a class="page-link" href="?page={{ page_obj.next_page_number }}">下一页</a></li>
+                {% else %}
+                <li class="page-item disabled"><span class="page-link">下一页</span></li>
+                {% endif %}
+            </ul>
+        </nav>
+    </div>
+    {% endif %}
+</div>
+{% if has_active_jobs %}
+<script>
+(function() {
+    const statusUrl = "{% url 'background_task_status' %}";
+    const timer = setInterval(async function() {
+        try {
+            const response = await fetch(statusUrl, {headers: {'X-Requested-With': 'fetch'}});
+            if (!response.ok) return;
+            const payload = await response.json();
+            const hasTikTokExport = payload.tasks.some((task) => task.task_type === 'tiktok_export' && task.active);
+            if (!hasTikTokExport) {
+                clearInterval(timer);
+                window.location.reload();
+            }
+        } catch (error) {
+        }
+    }, 2000);
+})();
+</script>
+{% endif %}
+{% endblock %}

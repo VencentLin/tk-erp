@@ -1,1 +1,1 @@
-{"comfyui_model": "juggernautXL_ragnarokBy.safetensors", "print_checkpoint": "juggernautXL_ragnarokBy.safetensors", "print_lora_name": "LogoRedmondV2-Logo-LogoRedmAF.safetensors", "print_lora_strength_model": 0.75, "print_lora_strength_clip": 0.75, "print_lora_trigger": "logo, logoredmaf"}
+{"comfyui_model": "juggernautXL_ragnarokBy.safetensors"}

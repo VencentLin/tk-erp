@@ -57,8 +57,8 @@
                     <tr>
                         <td>
                             {% for sku in p.skus.all %}
-                            {% if forloop.first and sku.mockup_image %}
-                            <img src="{{ sku.mockup_image.url }}" class="img-thumb">
+                            {% if forloop.first and sku.display_image_url %}
+                            <img src="{{ sku.display_image_url }}" class="img-thumb">
                             {% endif %}
                             {% endfor %}
                         </td>

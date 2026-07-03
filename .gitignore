@@ -31,3 +31,9 @@ media/
 staticfiles/
 .hf_cache/
 static/
+
+# Runtime logs
+logs/
+
+# Local git worktrees
+.worktrees/

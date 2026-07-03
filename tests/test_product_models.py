@@ -409,6 +409,54 @@ class TestPrintDesignPreset:
         )
         assert p.shirt_color == 'white'
 
+    def test_print_preset_model_compatibility_defaults(self):
+        from apps.categories.models import PrintDesignPreset
+        p = PrintDesignPreset.objects.create(
+            name='Compatibility Default', slug='compatibility-default',
+            content='test'
+        )
+        assert p.text_mode == 'no_text'
+        assert p.compatible_models == []
+
+    def test_print_preset_model_compatibility_can_be_limited(self):
+        from apps.categories.models import PrintDesignPreset
+        p = PrintDesignPreset.objects.create(
+            name='Compatibility Limited', slug='compatibility-limited',
+            content='test',
+            text_mode='text',
+            compatible_models=['sdxl_logo_redmond', 'zimage_logo_redmond'],
+        )
+        assert p.text_mode == 'text'
+        assert p.compatible_models == ['sdxl_logo_redmond', 'zimage_logo_redmond']
+
+
+@pytest.mark.django_db
+class TestPrintPromptMetadataSync:
+    def test_sync_print_prompt_reads_front_matter_model_metadata(self, tmp_path):
+        from apps.categories.models import PrintDesignPreset
+        from apps.categories.prompt_sync import sync_print_presets_from_disk
+
+        prompts_dir = tmp_path / 'print_prompts'
+        prompts_dir.mkdir()
+        (prompts_dir / 'text-logo.md').write_text(
+            '---\n'
+            'text_mode: text\n'
+            'compatible_models:\n'
+            '  - sdxl_logo_redmond\n'
+            '  - zimage_logo_redmond\n'
+            '---\n'
+            'Create a print-ready chest graphic with TEXT: "GOOD VIBES".\n',
+            encoding='utf-8',
+        )
+
+        result = sync_print_presets_from_disk(prompts_dir)
+
+        preset = PrintDesignPreset.objects.get(slug='text-logo')
+        assert result['created'] == 1
+        assert preset.text_mode == 'text'
+        assert preset.compatible_models == ['sdxl_logo_redmond', 'zimage_logo_redmond']
+        assert preset.content == 'Create a print-ready chest graphic with TEXT: "GOOD VIBES".'
+
 
 @pytest.mark.django_db
 class TestPrintDesign:
@@ -513,3 +561,83 @@ class TestPrintVariation:
         # (depending on random choices), but at minimum they should both be valid
         assert len(pos1) > 0
         assert len(pos2) > 0
+
+    def test_text_mode_is_forced_to_no_print_text(self):
+        from apps.categories.models import PrintDesignPreset
+        from apps.generation.print_variants import build_random_print_prompt
+        preset = PrintDesignPreset(
+            name='Text Prompt',
+            slug='text-prompt',
+            content='Create a compact chest print with TEXT: "STAY WILD"',
+            text_mode='text',
+        )
+
+        positive, negative, meta = build_random_print_prompt(preset, seed=42)
+
+        assert 'STAY WILD' not in positive
+        assert 'No readable text' in positive
+        negative_parts = [part.strip().lower() for part in negative.split(',')]
+        assert 'text' in negative_parts
+        assert 'letters' in negative_parts
+        assert meta['text_mode'] == 'no_text'
+        assert meta['text_phrase'] == ''
+
+    def test_text_mode_does_not_emit_text_overlay_metadata(self):
+        from apps.categories.models import PrintDesignPreset
+        from apps.generation.print_variants import build_random_print_prompt
+        preset = PrintDesignPreset(
+            name='Overlay Text Prompt',
+            slug='overlay-text-prompt',
+            content='Create a compact skull graphic with TEXT: "STAY WILD"',
+            text_mode='text',
+        )
+
+        positive, negative, meta = build_random_print_prompt(preset, seed=42)
+
+        assert 'STAY WILD' not in positive
+        assert 'No readable text' in positive
+        assert meta['text_phrase'] == ''
+        assert meta['text_render_mode'] == 'disabled'
+
+    def test_text_phrase_rejects_non_english_or_too_long_text(self):
+        from apps.generation.pod_text import extract_english_text_phrase
+
+        assert extract_english_text_phrase('TEXT: "GOOD VIBES"') == 'GOOD VIBES'
+        assert extract_english_text_phrase('TEXT: "你好世界"') == ''
+        assert extract_english_text_phrase('TEXT: "THIS PHRASE IS MUCH TOO LONG FOR A CHEST PRINT"') == ''
+
+    def test_render_text_overlay_keeps_size_and_draws_pixels(self):
+        from PIL import Image, ImageChops
+        from apps.generation.pod_text import render_text_overlay
+
+        img = Image.new('RGBA', (512, 512), (0, 0, 0, 0))
+        rendered = render_text_overlay(img, 'GOOD VIBES')
+
+        assert rendered.size == img.size
+        assert ImageChops.difference(img, rendered).getbbox() is not None
+
+    def test_prepare_print_images_applies_text_after_background_removal(self):
+        from PIL import Image, ImageChops
+        from apps.generation.pod_text import prepare_print_images_for_pod
+
+        class Provider:
+            def __init__(self):
+                self.rmbg_input = None
+
+            def remove_print_background(self, image):
+                self.rmbg_input = image.copy()
+
+                class Result:
+                    images = [Image.new('RGBA', image.size, (0, 0, 0, 0))]
+
+                return Result()
+
+        original = Image.new('RGBA', (512, 512), (240, 240, 240, 255))
+        provider = Provider()
+
+        display, transparent = prepare_print_images_for_pod(provider, original, 'GOOD VIBES')
+
+        assert ImageChops.difference(original, provider.rmbg_input).getbbox() is None
+        assert transparent is not None
+        assert ImageChops.difference(transparent, display).getbbox() is None
+        assert ImageChops.difference(original, display).getbbox() is not None

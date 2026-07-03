@@ -13,11 +13,18 @@
     {% for t in templates %}
     <div class="col-lg-4 col-md-6">
         <div class="card border-0 shadow-sm h-100" style="border-radius:12px; overflow:hidden;">
-            {% if t.image %}
-            <img src="{{ t.image.url }}" style="height:220px; object-fit:cover;">
+            {% if t.image or t.image_url %}
+            <img src="{{ t.display_image_url }}" style="height:220px; object-fit:cover;">
             {% endif %}
             <div class="card-body">
-                <h6 class="card-title">{{ t.name }} <span class="badge bg-light text-dark">{{ t.get_color_display }}</span>{% if t.is_pod_template %} <span class="badge bg-success">POD</span>{% endif %}{% if t.is_pod_template and not t.print_area_width %} <span class="badge bg-warning text-dark">未框选</span>{% endif %}</h6>
+                <h6 class="card-title">{{ t.name }} <span class="badge bg-light text-dark">{{ t.get_color_display }}</span>{% if t.is_pod_template %} <span class="badge bg-success">POD</span>{% endif %}{% if t.is_pod_template and not t.print_area_width %} <span class="badge bg-warning text-dark">未框选</span>{% endif %}
+                {% with bindings=t.tiktok_profile_bindings.all|dictsort:"country.code" %}
+                {% if bindings %}
+                    {% for b in bindings %}<span class="badge bg-info" title="{{ b.profile.name }}">TK:{{ b.country.code }}</span>{% endfor %}
+                {% elif t.tiktok_listing_profile %}<span class="badge bg-info">TK:{{ t.tiktok_listing_profile.name }}</span>
+                {% elif t.is_pod_template %}<span class="badge bg-warning text-dark">无TK配置</span>{% endif %}
+                {% endwith %}
+            </h6>
                 {% if t.fabric %}<p class="small text-muted mb-1"><i class="bi bi-puzzle"></i> {{ t.fabric|truncatechars:40 }}</p>{% endif %}
                 {% if t.prompt_body %}<p class="small text-muted mb-1"><i class="bi bi-cpu"></i> {{ t.prompt_body|truncatechars:80 }}</p>{% endif %}
                 <small class="text-muted d-block">{{ t.sizes }} | {{ t.created_at|date:"Y-m-d" }}</small>

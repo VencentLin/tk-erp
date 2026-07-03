@@ -42,16 +42,40 @@ urlpatterns = [
     path('templates/<int:tid>/edit/', views.template_edit, name='template_edit'),
     path('templates/<int:tid>/delete/', views.template_delete, name='template_delete'),
 
+    # Background Tasks
+    path('tasks/', views.background_task_list, name='background_task_list'),
+    path('tasks/status/', views.background_task_status, name='background_task_status'),
+    path('tasks/<int:task_id>/', views.background_task_detail, name='background_task_detail'),
+    path('tasks/<int:task_id>/status/', views.background_task_detail_status, name='background_task_detail_status'),
+    path('spreadsheet-image-replace/', views.spreadsheet_image_replace, name='spreadsheet_image_replace'),
+    path('spreadsheet-image-replace/<int:task_id>/download/', views.spreadsheet_image_replace_download, name='spreadsheet_image_replace_download'),
+
     # Products
     path('products/', views.product_list, name='product_list'),
+    path('products/local-progress/clear/', views.product_clear_local_progress, name='product_clear_local_progress'),
+    path('products/local-progress/stop/', views.product_stop_local_progress, name='product_stop_local_progress'),
+    path('products/local-progress/resume/', views.product_resume_local_progress, name='product_resume_local_progress'),
     path('products/create/', views.product_create, name='product_create'),
     path('products/export/', views.product_export, name='product_export'),
     path('products/generate-all/', views.product_generate_all, name='product_generate_all'),
     path('products/batch-delete/', views.product_batch_delete, name='product_batch_delete'),
     path('products/batch-regenerate/', views.product_batch_regenerate, name='product_batch_regenerate'),
+    path('products/backfill-text/', views.product_backfill_text, name='product_backfill_text'),
     path('products/<int:pid>/edit/', views.product_edit, name='product_edit'),
+    path('products/<int:pid>/block-pod-text-model/', views.product_block_pod_text_model, name='product_block_pod_text_model'),
     path('products/<int:pid>/delete/', views.product_delete, name='product_delete'),
     path('products/<int:pid>/regenerate/', views.product_regenerate, name='product_regenerate'),
+    path('exports/tiktok/', views.tiktok_export_job_list, name='tiktok_export_job_list'),
+    path('exports/tiktok/<int:job_id>/download/', views.tiktok_export_job_download, name='tiktok_export_job_download'),
+
+    # TikTok Listing Profiles
+    path('tiktok-profiles/', views.tiktok_profile_list, name='tiktok_profile_list'),
+    path('tiktok-profiles/create/', views.tiktok_profile_create, name='tiktok_profile_create'),
+    path('tiktok-profiles/<int:pid>/edit/', views.tiktok_profile_edit, name='tiktok_profile_edit'),
+    path('tiktok-profiles/<int:pid>/refresh-variants/', views.tiktok_profile_refresh_variants, name='tiktok_profile_refresh_variants'),
+    path('tiktok-profiles/<int:pid>/allow-variant-cleanup/', views.tiktok_profile_allow_variant_cleanup, name='tiktok_profile_allow_variant_cleanup'),
+    path('tiktok-profiles/<int:pid>/delete/', views.tiktok_profile_delete, name='tiktok_profile_delete'),
+    path('tiktok-profiles/<int:pid>/copy/', views.tiktok_profile_copy, name='tiktok_profile_copy'),
 
     # Image Assets
     path('image-assets/', views.image_asset_list, name='image_asset_list'),

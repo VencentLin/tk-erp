@@ -22,6 +22,27 @@
                 </div>
 
                 <p class="text-muted small" id="typeHint">产品图 prompt 可包含 T 恤、衣架、衣柜、商品图场景描述。印花 prompt 只描述平面图案，不描述 T 恤/衣架/场景。</p>
+                <div class="mb-3 text-start" style="max-width:520px;margin:0 auto;">
+                    <label class="form-label small fw-bold">POD text mode</label>
+                    <select name="text_mode" class="form-select form-select-sm">
+                        <option value="no_text">No text</option>
+                        <option value="text">Text required</option>
+                        <option value="mixed">Mixed / optional text</option>
+                    </select>
+                    <div class="small text-muted mt-1">Used only when uploading POD print prompts.</div>
+                </div>
+                <div class="mb-3 text-start" style="max-width:520px;margin:0 auto;">
+                    <label class="form-label small fw-bold">Compatible POD models</label>
+                    <div class="border rounded p-2 bg-white">
+                        <div class="small text-muted mb-2">Leave all unchecked to allow every currently available POD model.</div>
+                        {% for model in pod_model_options %}
+                        <div class="form-check">
+                            <input class="form-check-input" type="checkbox" name="compatible_models" value="{{ model.key }}" id="upload_model_{{ model.key }}">
+                            <label class="form-check-label small" for="upload_model_{{ model.key }}">{{ model.name }} <code>{{ model.key }}</code></label>
+                        </div>
+                        {% endfor %}
+                    </div>
+                </div>
                 <input type="file" name="md_files" multiple accept=".md" class="form-control mb-3" style="max-width:400px;margin:0 auto;">
                 <button type="submit" class="btn btn-primary btn-lg rounded-pill px-5"><i class="bi bi-upload"></i> 导入</button>
             </div>

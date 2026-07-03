@@ -1,4 +1,5 @@
 {% extends "dashboard/base.html" %}
+{% load dict_filters %}
 {% block title %}编辑模板 - TK-ERP{% endblock %}
 
 {% block content %}
@@ -10,7 +11,7 @@
         <div class="card border-0 shadow-sm" style="border-radius:12px;">
             <div class="card-body p-4">
                 {% if template.image %}
-                <img src="{{ template.image.url }}" style="max-width:100%; max-height:350px; border-radius:12px; display:block; margin:0 auto 20px;">
+                <img src="{{ template.display_image_url }}" style="max-width:100%; max-height:350px; border-radius:12px; display:block; margin:0 auto 20px;">
                 {% endif %}
                 <div class="mb-3"><label class="form-label">模板名称</label><input name="name" value="{{ template.name }}" class="form-control" required></div>
                 <div class="mb-3"><label class="form-label">替换图片（更换后需重新框选印花区域）</label><input type="file" name="image" accept="image/*" class="form-control"></div>
@@ -34,7 +35,7 @@
                     <label class="form-label small">🎯 印花区域（在模板图上拖拽框选胸口印花区域）</label>
                     <div style="position:relative;display:inline-block;cursor:crosshair;border:1px solid #ddd;border-radius:8px;overflow:hidden;" id="canvasContainer">
                         {% if template.image %}
-                        <img id="templateImg" src="{{ template.image.url }}" style="max-width:100%;max-height:400px;display:block;">
+                        <img id="templateImg" src="{{ template.display_image_url }}" style="max-width:100%;max-height:400px;display:block;">
                         <canvas id="printAreaCanvas" style="position:absolute;top:0;left:0;width:100%;height:100%;"></canvas>
                         {% else %}
                         <p class="text-muted p-3">请先上传模板图片</p>
@@ -48,6 +49,45 @@
                     </div>
                     <small class="text-muted">按住鼠标拖拽框选胸口印花区域。坐标按<b>原图像素</b>保存（如模板 1024x1024，框选屏幕 200x200 区域，保存为约 512x512 原图坐标）。</small>
                 </div>
+
+                <hr class="my-3">
+                <h6 class="mb-3">📋 TikTok 上架配置</h6>
+                <div class="mb-3">
+                    <label class="form-label small">默认 TikTok 上架配置（兼容旧版）</label>
+                    <select name="tiktok_listing_profile" class="form-select form-select-sm" style="max-width:350px">
+                        <option value="">（未选择）</option>
+                        {% for lp in listing_profiles %}
+                        <option value="{{ lp.id }}" {% if template.tiktok_listing_profile_id == lp.id %}selected{% endif %}>{{ lp.name }}</option>
+                        {% endfor %}
+                    </select>
+                    {% if not listing_profiles %}
+                    <small class="text-muted d-block mt-1">还没有配置，请先 <a href="{% url 'tiktok_profile_list' %}" target="_blank">新建 TikTok 上架配置</a></small>
+                    {% endif %}
+                </div>
+
+                {% if countries %}
+                <hr class="my-3">
+                <h6 class="mb-3">🌍 国家-配置绑定 <small class="text-muted">（精确匹配，导出时按模板+国家定位）</small></h6>
+                <table class="table table-sm">
+                    <thead class="table-light"><tr><th>国家</th><th>TikTok 上架配置</th></tr></thead>
+                    <tbody>
+                    {% for c in countries %}
+                    <tr>
+                        <td><span class="badge bg-secondary">{{ c.code }}</span> {{ c.name }}</td>
+                        <td>
+                            <select name="tiktok_binding_{{ c.id }}" class="form-select form-select-sm" style="max-width:350px">
+                                <option value="">-- 未绑定 --</option>
+                                {% for lp in profile_by_country|get_item:c.id %}
+                                <option value="{{ lp.id }}" {% if bindings|get_item:c.id and bindings|get_item:c.id.profile_id == lp.id %}selected{% endif %}>{{ lp.name }}</option>
+                                {% endfor %}
+                            </select>
+                        </td>
+                    </tr>
+                    {% endfor %}
+                    </tbody>
+                </table>
+                <small class="text-muted">提示：导出 TikTok Excel 时，系统按 <strong>模板 + 产品国家</strong> 精确查找绑定配置。未绑定的国家无法导出。</small>
+                {% endif %}
             </div>
             <div class="card-footer bg-transparent text-end"><button type="submit" class="btn btn-primary rounded-pill">保存修改</button></div>
         </div>

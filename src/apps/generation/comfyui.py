@@ -9,6 +9,10 @@ from django.conf import settings
 from .provider import AIProvider, ImageResult
 
 
+def _has_alpha_channel(image: Image) -> bool:
+    return 'A' in image.getbands()
+
+
 def _load_model_config() -> str:
     """加载用户选择的模型，优先配置文件 > settings"""
     import json
@@ -77,6 +81,74 @@ class ComfyUIProvider(AIProvider):
         is_turbo_like = 'turbo' in lower or 'lightning' in lower or 'hyper' in lower
         return configured_checkpoint, is_turbo_like
 
+    def _validate_pod_dependencies(self, checkpoint: str, lora_name: str = '') -> None:
+        """校验 POD 印花生成所需的模型/LoRA 是否存在。
+
+        如果缺失，抛出 ValueError 并给出清晰提示。
+        """
+        checkpoints = self.get_available_checkpoints()
+        if checkpoints and checkpoint not in checkpoints:
+            raise ValueError(
+                'POD 印花生成缺少 ComfyUI checkpoint：'
+                f'{checkpoint}。请下载到 ComfyUI/models/checkpoints/ 后刷新或重启 ComfyUI。'
+                f'当前可用 checkpoint：{", ".join(checkpoints[:10])}'
+            )
+
+        if lora_name:
+            loras = self.get_available_loras()
+            if loras and lora_name not in loras:
+                raise ValueError(
+                    'POD 印花生成缺少 ComfyUI LoRA：'
+                    f'{lora_name}。请下载到 ComfyUI/models/loras/ 后刷新或重启 ComfyUI。'
+                    f'当前可用 LoRA：{", ".join(loras[:10])}'
+                )
+
+    def _get_required_choice_names(self, node_type: str, input_name: str) -> list[str]:
+        try:
+            resp = self.client.get(f'{self.base_url}/object_info/{node_type}')
+            resp.raise_for_status()
+            data = resp.json()
+            return list(data[node_type]['input']['required'][input_name][0])
+        except Exception:
+            return []
+
+    def get_available_unets(self, node_type: str = 'UnetLoaderGGUF') -> list[str]:
+        return self._get_required_choice_names(node_type, 'unet_name')
+
+    def get_available_clips(self, node_type: str = 'CLIPLoaderGGUF') -> list[str]:
+        return self._get_required_choice_names(node_type, 'clip_name')
+
+    def get_available_vaes(self) -> list[str]:
+        return self._get_required_choice_names('VAELoader', 'vae_name')
+
+    def get_available_pod_models(self) -> list[dict]:
+        from apps.generation.pod_models import filter_available_pod_models
+
+        return filter_available_pod_models(
+            checkpoints=set(self.get_available_checkpoints()),
+            loras=set(self.get_available_loras()),
+            unets=set(self.get_available_unets()),
+            clips=set(self.get_available_clips()),
+            vaes=set(self.get_available_vaes()),
+        )
+
+    def _validate_gguf_pod_dependencies(self, model_config: dict) -> None:
+        missing = []
+        unets = set(self.get_available_unets())
+        clips = set(self.get_available_clips())
+        vaes = set(self.get_available_vaes())
+        loras = set(self.get_available_loras())
+        if model_config.get('unet') not in unets:
+            missing.append(f"UNET/GGUF: {model_config.get('unet')}")
+        if model_config.get('clip') not in clips:
+            missing.append(f"CLIP/GGUF: {model_config.get('clip')}")
+        if model_config.get('vae') not in vaes:
+            missing.append(f"VAE: {model_config.get('vae')}")
+        if model_config.get('lora') and model_config.get('lora') not in loras:
+            missing.append(f"LoRA: {model_config.get('lora')}")
+        if missing:
+            raise ValueError('POD GGUF model dependencies missing: ' + ', '.join(missing))
+
     def _upload_image(self, image: Image) -> str:
         """上传图片到 ComfyUI，返回上传后的文件名"""
         import io as io_mod
@@ -84,9 +156,10 @@ class ComfyUIProvider(AIProvider):
         image.save(buf, format='PNG')
         buf.seek(0)
 
+        upload_name = f'tk_erp_{self.client_id}_{__import__("uuid").uuid4().hex}.png'
         resp = self.client.post(
             f'{self.base_url}/upload/image',
-            files={'image': ('reference.png', buf, 'image/png')},
+            files={'image': (upload_name, buf, 'image/png')},
         )
         resp.raise_for_status()
         return resp.json()['name']
@@ -232,6 +305,9 @@ class ComfyUIProvider(AIProvider):
         # Resolve checkpoint with fallback, detect turbo-like models
         checkpoint, is_turbo = self._resolve_print_checkpoint(configured_checkpoint)
 
+        # Validate dependencies (LoRA availability, etc.)
+        self._validate_pod_dependencies(checkpoint, lora_name)
+
         # Randomize LoRA strength based on seed (if LoRA enabled)
         if lora_name:
             import random as _rnd
@@ -239,6 +315,10 @@ class ComfyUIProvider(AIProvider):
             lora_str = rng.uniform(0.55, 0.85)
             lora_strength_model = params.get('lora_strength_model', lora_str)
             lora_strength_clip = params.get('lora_strength_clip', lora_str)
+
+        model_config = params.get('pod_model') or {}
+        if model_config:
+            return self._generate_print_design_for_model(prompt, model_config, params)
 
         # Inject LoRA trigger word into prompt
         trigger = pod_config.get('print_lora_trigger', '').strip()
@@ -263,7 +343,7 @@ class ComfyUIProvider(AIProvider):
         scheduler = params.get('scheduler', default_scheduler)
         width = params.get('width', 1024)
         height = params.get('height', 1024)
-        neg_prompt = params.get('negative_prompt', 'text, letters, photo, realistic, human, face, body, logo, watermark')
+        neg_prompt = params.get('negative_prompt', 'text, letters, photo, realistic, human, face, body, brand logo, readable logo text, company logo, watermark')
 
         workflow = {}
         node_id = 1
@@ -337,6 +417,171 @@ class ComfyUIProvider(AIProvider):
         images_data = self._wait_for_result(prompt_id)
         generated = [Image.open(BytesIO(data)) for data in images_data]
         return ImageResult(images=generated, metadata={'prompt_id': prompt_id, 'workflow': 'pod_print'})
+
+    def _inject_trigger(self, prompt: str, trigger: str | None) -> str:
+        trigger = (trigger or '').strip()
+        if trigger and trigger.lower() not in prompt.lower():
+            return f'{trigger}, {prompt}'
+        return prompt
+
+    def _generate_print_design_for_model(self, prompt: str, model_config: dict, params: dict) -> ImageResult:
+        workflow_type = model_config.get('workflow', 'sdxl')
+        prompt = self._inject_trigger(prompt, model_config.get('trigger'))
+
+        if workflow_type == 'sdxl':
+            workflow = self._build_pod_sdxl_workflow(prompt, model_config, params)
+        elif workflow_type == 'zimage_gguf':
+            workflow = self._build_pod_zimage_gguf_workflow(prompt, model_config, params)
+        elif workflow_type == 'flux_gguf':
+            workflow = self._build_pod_flux_gguf_workflow(prompt, model_config, params)
+        else:
+            raise ValueError(f'Unsupported POD model workflow: {workflow_type}')
+
+        prompt_id = self._queue_prompt(workflow)
+        images_data = self._wait_for_result(prompt_id)
+        generated = [Image.open(BytesIO(data)) for data in images_data]
+        return ImageResult(images=generated, metadata={
+            'prompt_id': prompt_id,
+            'workflow': workflow_type,
+            'pod_model_key': model_config.get('key', ''),
+        })
+
+    def _build_pod_sdxl_workflow(self, prompt: str, model_config: dict, params: dict) -> dict:
+        checkpoint = model_config.get('checkpoint') or self.model
+        checkpoint, is_turbo = self._resolve_print_checkpoint(checkpoint)
+        lora_name = model_config.get('lora', '')
+        self._validate_pod_dependencies(checkpoint, lora_name)
+
+        seed = int(params.get('seed', 0) or 0)
+        default_steps = model_config.get('steps', 1 if is_turbo else 25)
+        default_cfg = model_config.get('cfg_scale', 1.0 if is_turbo else 6.0)
+        default_sampler = model_config.get('sampler_name', 'euler' if is_turbo else 'dpmpp_2m')
+        default_scheduler = model_config.get('scheduler', 'sgm_uniform' if is_turbo else 'karras')
+
+        steps = params.get('steps', default_steps)
+        cfg = params.get('cfg_scale', default_cfg)
+        sampler_name = params.get('sampler_name', default_sampler)
+        scheduler = params.get('scheduler', default_scheduler)
+        width = params.get('width', model_config.get('width', 1024))
+        height = params.get('height', model_config.get('height', 1024))
+        neg_prompt = params.get('negative_prompt', 'text, letters, photo, realistic, human, face, body, brand logo, readable logo text, company logo, watermark')
+
+        workflow = {
+            "1": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": checkpoint}},
+        }
+        clip_ref = ["1", 1]
+        model_ref = ["1", 0]
+        vae_ref = ["1", 2]
+        next_id = 2
+
+        if lora_name:
+            workflow[str(next_id)] = {
+                "class_type": "LoraLoader",
+                "inputs": {
+                    "model": model_ref,
+                    "clip": clip_ref,
+                    "lora_name": lora_name,
+                    "strength_model": model_config.get('strength_model', 0.75),
+                    "strength_clip": model_config.get('strength_clip', 0.75),
+                }
+            }
+            model_ref = [str(next_id), 0]
+            clip_ref = [str(next_id), 1]
+            next_id += 1
+
+        workflow[str(next_id)] = {"class_type": "CLIPTextEncode", "inputs": {"clip": clip_ref, "text": prompt}, "_meta": {"title": "Positive Prompt"}}
+        pos_node = next_id
+        next_id += 1
+        workflow[str(next_id)] = {"class_type": "CLIPTextEncode", "inputs": {"clip": clip_ref, "text": neg_prompt}, "_meta": {"title": "Negative Prompt"}}
+        neg_node = next_id
+        next_id += 1
+        workflow[str(next_id)] = {"class_type": "EmptyLatentImage", "inputs": {"width": width, "height": height, "batch_size": 1}}
+        latent_node = next_id
+        next_id += 1
+        workflow[str(next_id)] = {"class_type": "KSampler", "inputs": {"model": model_ref, "positive": [str(pos_node), 0], "negative": [str(neg_node), 0], "latent_image": [str(latent_node), 0], "seed": seed, "steps": steps, "cfg": cfg, "sampler_name": sampler_name, "scheduler": scheduler, "denoise": 1.0}}
+        sampler_node = next_id
+        next_id += 1
+        workflow[str(next_id)] = {"class_type": "VAEDecode", "inputs": {"samples": [str(sampler_node), 0], "vae": vae_ref}}
+        decode_node = next_id
+        next_id += 1
+        workflow[str(next_id)] = {"class_type": "SaveImage", "inputs": {"filename_prefix": "pod_print", "images": [str(decode_node), 0]}}
+        return workflow
+
+    def _build_pod_zimage_gguf_workflow(self, prompt: str, model_config: dict, params: dict) -> dict:
+        self._validate_gguf_pod_dependencies(model_config)
+        return self._build_pod_gguf_common_workflow(prompt, model_config, params, latent_class='EmptySD3LatentImage', flux_guidance=False)
+
+    def _build_pod_flux_gguf_workflow(self, prompt: str, model_config: dict, params: dict) -> dict:
+        self._validate_gguf_pod_dependencies(model_config)
+        return self._build_pod_gguf_common_workflow(prompt, model_config, params, latent_class='EmptyFlux2LatentImage', flux_guidance=True)
+
+    def _build_pod_gguf_common_workflow(self, prompt: str, model_config: dict, params: dict,
+                                        latent_class: str, flux_guidance: bool) -> dict:
+        seed = int(params.get('seed', 0) or 0)
+        width = params.get('width', model_config.get('width', 1024))
+        height = params.get('height', model_config.get('height', 1024))
+        steps = params.get('steps', model_config.get('steps', 12))
+        cfg = params.get('cfg_scale', model_config.get('cfg_scale', 1.0))
+        sampler_name = params.get('sampler_name', model_config.get('sampler_name', 'euler'))
+        scheduler = params.get('scheduler', model_config.get('scheduler', 'simple'))
+        neg_prompt = params.get('negative_prompt', '')
+
+        workflow = {
+            "1": {"class_type": "UnetLoaderGGUF", "inputs": {"unet_name": model_config['unet']}},
+            "2": {"class_type": "CLIPLoaderGGUF", "inputs": {"clip_name": model_config['clip'], "type": model_config.get('clip_type', 'flux2')}},
+            "3": {"class_type": "VAELoader", "inputs": {"vae_name": model_config['vae']}},
+        }
+        model_ref = ["1", 0]
+        clip_ref = ["2", 0]
+        next_id = 4
+
+        if model_config.get('lora'):
+            workflow[str(next_id)] = {
+                "class_type": "LoraLoader",
+                "inputs": {
+                    "model": model_ref,
+                    "clip": clip_ref,
+                    "lora_name": model_config['lora'],
+                    "strength_model": model_config.get('strength_model', 0.7),
+                    "strength_clip": model_config.get('strength_clip', 0.7),
+                }
+            }
+            model_ref = [str(next_id), 0]
+            clip_ref = [str(next_id), 1]
+            next_id += 1
+
+        if flux_guidance:
+            workflow[str(next_id)] = {"class_type": "ModelSamplingFlux", "inputs": {"model": model_ref, "width": width, "height": height, "max_shift": 1.15, "base_shift": 0.5}}
+            model_ref = [str(next_id), 0]
+            next_id += 1
+            workflow[str(next_id)] = {"class_type": "CLIPTextEncode", "inputs": {"clip": clip_ref, "text": prompt}}
+            pos_node = next_id
+            next_id += 1
+            workflow[str(next_id)] = {"class_type": "FluxGuidance", "inputs": {"conditioning": [str(pos_node), 0], "guidance": 3.5}}
+            pos_node = next_id
+            next_id += 1
+            workflow[str(next_id)] = {"class_type": "CLIPTextEncode", "inputs": {"clip": clip_ref, "text": neg_prompt}}
+            neg_node = next_id
+            next_id += 1
+        else:
+            workflow[str(next_id)] = {"class_type": "CLIPTextEncode", "inputs": {"clip": clip_ref, "text": prompt}}
+            pos_node = next_id
+            next_id += 1
+            workflow[str(next_id)] = {"class_type": "CLIPTextEncode", "inputs": {"clip": clip_ref, "text": neg_prompt}}
+            neg_node = next_id
+            next_id += 1
+
+        workflow[str(next_id)] = {"class_type": latent_class, "inputs": {"width": width, "height": height, "batch_size": 1}}
+        latent_node = next_id
+        next_id += 1
+        workflow[str(next_id)] = {"class_type": "KSampler", "inputs": {"model": model_ref, "positive": [str(pos_node), 0], "negative": [str(neg_node), 0], "latent_image": [str(latent_node), 0], "seed": seed, "steps": steps, "cfg": cfg, "sampler_name": sampler_name, "scheduler": scheduler, "denoise": 1.0}}
+        sampler_node = next_id
+        next_id += 1
+        workflow[str(next_id)] = {"class_type": "VAEDecode", "inputs": {"samples": [str(sampler_node), 0], "vae": ["3", 0]}}
+        decode_node = next_id
+        next_id += 1
+        workflow[str(next_id)] = {"class_type": "SaveImage", "inputs": {"filename_prefix": "pod_print", "images": [str(decode_node), 0]}}
+        return workflow
 
     def remove_print_background(self, image: Image) -> ImageResult:
         """去背景 — RMBG 节点，失败时抛异常（不允许 passthrough 白底图）"""
@@ -425,3 +670,50 @@ class ComfyUIProvider(AIProvider):
         images_data = self._wait_for_result(prompt_id)
         generated = [Image.open(BytesIO(data)) for data in images_data]
         return ImageResult(images=generated, metadata={'prompt_id': prompt_id, 'workflow': 'pod_composite'})
+
+    def composite_pod_image_from_transparent(self, template_image: Image, transparent_print_image: Image,
+                                              x: int, y: int, width: int, height: int,
+                                              scale: float = 1.15) -> ImageResult:
+        """Composite an already-transparent print image locally with PIL."""
+        if not _has_alpha_channel(transparent_print_image):
+            return self.composite_pod_image(
+                template_image,
+                transparent_print_image,
+                x=x,
+                y=y,
+                width=width,
+                height=height,
+                scale=scale,
+            )
+
+        scale = max(1.0, min(scale, 1.35))
+        scaled_w = int(width * scale)
+        scaled_h = int(height * scale)
+
+        center_x = x + width / 2
+        center_y = y + height / 2
+        scaled_x = int(center_x - scaled_w / 2)
+        scaled_y = int(center_y - scaled_h / 2)
+
+        template_w, template_h = template_image.size
+        if scaled_w >= template_w:
+            scaled_w = template_w - 2
+        if scaled_h >= template_h:
+            scaled_h = template_h - 2
+        scaled_x = max(0, min(scaled_x, template_w - scaled_w))
+        scaled_y = max(0, min(scaled_y, template_h - scaled_h))
+
+        template_rgba = template_image.convert('RGBA')
+        print_rgba = transparent_print_image.convert('RGBA')
+        resized_print = print_rgba.resize((scaled_w, scaled_h), Image.Resampling.LANCZOS)
+        template_rgba.alpha_composite(resized_print, (scaled_x, scaled_y))
+
+        final_image = template_rgba if template_image.mode == 'RGBA' else template_rgba.convert('RGB')
+        return ImageResult(images=[final_image], metadata={
+            'workflow': 'pod_composite_from_transparent_pil',
+            'x': scaled_x,
+            'y': scaled_y,
+            'width': scaled_w,
+            'height': scaled_h,
+            'scale': scale,
+        })
